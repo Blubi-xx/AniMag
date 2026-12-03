@@ -51,7 +51,7 @@
     document.body.prepend(h);
     const icono = document.createElement('link');
     icono.rel = 'icon';
-    icono.href = LOGO_PROVISIONAL;
+    icono.href = 'Images/logo.png';
     document.head.appendChild(icono);
   }
 
