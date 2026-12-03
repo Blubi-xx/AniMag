@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Animag - Temporadas</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body data-seccion="biblioteca">
+
+  <main class="app">
+    <p><a href="biblioteca.html" id="volver">← Biblioteca</a></p>
+    <h1 id="titulo"></h1>
+    <div class="barra" id="controles">
+      <input class="input" id="buscar" type="search" placeholder="Buscar temporada, película, OVA..." aria-label="Buscar">
+      <div class="derecha"><select class="select" id="progreso" aria-label="Filtro de progreso"></select></div>
+    </div>
+    <ul class="lista" id="temporadas"></ul>
+    <div class="acciones fin"><a class="btn primary" id="crear">Crear nuevo formulario</a></div>
+  </main>
+
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/temporadas.js"></script>
+</body>
+</html>

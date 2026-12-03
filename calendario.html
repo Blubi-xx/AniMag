@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Animag - Calendario</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body data-seccion="calendario">
+
+  <main class="app">
+    <div class="selector">
+      <button class="flecha" id="anterior" aria-label="Temporada anterior">&lt;</button>
+      <h1 id="temporada" aria-live="polite"></h1>
+      <button class="flecha" id="siguiente" aria-label="Temporada siguiente">&gt;</button>
+    </div>
+    <div class="acciones fin" style="margin:0 0 12px"><button class="btn primary" id="anadir">Añadir anime a esta temporada</button></div>
+    <div class="semana-marco"><div class="semana" id="semana"></div></div>
+    <p class="suave" id="nota"></p>
+  </main>
+
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/calendario.js"></script>
+</body>
+</html>

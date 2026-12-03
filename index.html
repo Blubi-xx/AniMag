@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Animag - Inicio</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body data-seccion="inicio">
+
+  <main class="app">
+    <h2>Tablón de noticias</h2>
+    <section class="tablon" aria-label="Noticias recientes">
+      <button class="flecha" id="anterior" aria-label="Noticias anteriores">&lt;</button>
+      <div class="pista" id="noticias"></div>
+      <button class="flecha" id="siguiente" aria-label="Noticias siguientes">&gt;</button>
+    </section>
+
+    <h2>Estrenos de hoy <span class="suave" id="hoy"></span></h2>
+    <div id="estrenos"></div>
+  </main>
+
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/inicio.js"></script>
+</body>
+</html>

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Animag - Animag IA</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body data-seccion="ia">
+
+  <main class="app">
+    <div class="ia">
+      <aside class="panel control">
+        <h3>Buscar en</h3>
+        <div class="segmentos" id="buscarEn">
+          <button data-valor="pendientes" class="activo">Mis Pendientes</button>
+          <button data-valor="nuevos">Nuevos</button>
+        </div>
+        <h3>Formato</h3>
+        <div class="segmentos" id="formato">
+          <button data-valor="ambos" class="activo">Ambos</button>
+          <button data-valor="anime">Anime</button>
+          <button data-valor="manga">Manga</button>
+        </div>
+        <h3>Sugerencias</h3>
+        <div class="sugerencias" id="sugerencias"></div>
+      </aside>
+      <section class="panel chat">
+        <div class="mensajes" id="mensajes" aria-live="polite"></div>
+        <form class="escribir" id="formChat">
+          <input class="input" id="texto" placeholder="Escribe aquí..." autocomplete="off" aria-label="Mensaje">
+          <button class="btn primary" id="enviar">Enviar</button>
+        </form>
+      </section>
+    </div>
+  </main>
+
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/ia.js"></script>
+</body>
+</html>

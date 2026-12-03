@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Animag - Biblioteca</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body data-seccion="biblioteca">
+
+  <main class="app">
+    <div class="barra">
+      <div class="segmentos" id="tipos">
+        <button data-tipo="anime">Animes</button>
+        <button data-tipo="manga">Mangas</button>
+      </div>
+      <div class="derecha">
+        <button class="btn ghost" id="importar">Importar</button>
+        <button class="btn ghost" id="exportar">Exportar</button>
+        <input type="file" id="archivo" accept=".json,application/json" hidden>
+      </div>
+    </div>
+    <div class="barra">
+      <input class="input" id="buscar" type="search" placeholder="Buscar..." aria-label="Buscar">
+      <div class="derecha">
+        <select class="select" id="progreso" aria-label="Filtro de progreso"></select>
+        <select class="select" id="orden" aria-label="Orden">
+          <option value="cronologico">Cronológico</option>
+          <option value="az">A-Z</option>
+          <option value="za">Z-A</option>
+        </select>
+      </div>
+    </div>
+    <p class="suave" id="contador"></p>
+    <ul class="lista" id="obras"></ul>
+    <div class="acciones">
+      <button class="btn primary" id="anadir">Añadir nueva obra</button>
+      <button class="btn danger" id="modoEliminar">Eliminar</button>
+    </div>
+  </main>
+
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/biblioteca.js"></script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Animag - Stats</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body data-seccion="stats">
+
+  <main class="app">
+    <h1>Estadísticas</h1>
+    <div class="cifras" id="cifras"></div>
+    <div class="graficas">
+      <section class="panel"><h2>Animes</h2><div class="lienzo" id="g-anime"></div></section>
+      <section class="panel"><h2>Mangas</h2><div class="lienzo" id="g-manga"></div></section>
+      <section class="panel"><h2>Media de mis atributos</h2><div class="lienzo" id="g-atributos"></div></section>
+    </div>
+    <p class="suave" id="nota"></p>
+  </main>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/stats.js"></script>
+</body>
+</html>
