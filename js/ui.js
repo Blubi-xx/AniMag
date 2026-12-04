@@ -45,7 +45,7 @@
     const h = document.createElement('header');
     h.className = 'cabecera';
     h.innerHTML = `
-      <a class="marca" href="index.html"><img src="Images/logo.png" alt=""><span>Animag</span></a>
+      <a class="marca" href="index.html"><img src="Images/logo.png" alt=""><span>AniMag</span></a>
       <nav aria-label="Principal">${enlaces.map(([id, url, txt]) =>
         `<a href="${url}" ${id === activa ? 'class="activa" aria-current="page"' : ''}>${txt}</a>`).join('')}</nav>`;
     const logo = $('img', h);
