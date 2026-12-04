@@ -169,3 +169,14 @@ a.fila:hover { background: var(--panel-2); }
 }
 @media (max-width: 520px) { .campos { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+
+/* ---- ajustes: obra padre, estrellas, plataformas y arrastre ---- */
+.obra-padre { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+.obra-padre .select { width: auto; max-width: 100%; }
+.nota-estrellas { width: 90px; align-self: center; text-align: center; }
+.otra-plataforma { width: 180px; padding: 6px 10px; font-size: 13px; }
+.dato-lista { list-style-position: outside; }
+ul.dato-lista { list-style-type: disc; }
+.tarjeta[draggable="true"] { cursor: grab; }
+.dia.soltar { border-color: var(--acento-2); background: var(--panel-2); }
+#cifras section { margin-bottom: 8px; }

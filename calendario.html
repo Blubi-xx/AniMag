@@ -14,13 +14,17 @@
       <h1 id="temporada" aria-live="polite"></h1>
       <button class="flecha" id="siguiente" aria-label="Temporada siguiente">&gt;</button>
     </div>
-    <div class="acciones fin" style="margin:0 0 12px"><button class="btn primary" id="anadir">Añadir anime a esta temporada</button></div>
+    <div class="acciones fin" style="margin:0 0 12px">
+      <button class="btn ghost" id="exportarJpg">Exportar JPG</button>
+      <button class="btn primary" id="anadir">Añadir anime a esta temporada</button>
+    </div>
     <div class="semana-marco"><div class="semana" id="semana"></div></div>
     <p class="suave" id="nota"></p>
   </main>
 
   <script src="js/api.js"></script>
   <script src="js/ui.js"></script>
+  <script src="js/calendario-jpg.js"></script>
   <script src="js/calendario.js"></script>
 </body>
 </html>

@@ -1,8 +1,8 @@
 (async function () {
-  const { $, esc, insignia, portada, estrellas, aviso, confirmar } = UI;
+  const { $, esc, etiquetaProgreso, insignia, portada, estrellas, aviso, confirmar, dialogo } = UI;
   const C = API.CONSTANTES;
   const params = new URLSearchParams(location.search);
-  const obra = params.get('obra') && await API.obtenerObra(params.get('obra'));
+  let obra = params.get('obra') && await API.obtenerObra(params.get('obra'));
   const caja = $('#contenido');
   if (!obra) { caja.innerHTML = '<div class="vacio">Obra no encontrada.</div>'; return; }
 
@@ -11,14 +11,36 @@
   if (idTemp && !temp) { caja.innerHTML = '<div class="vacio">Este formulario ya no existe.</div>'; return; }
 
   const esAnime = obra.tipo_obra === 'anime';
-  const urlTemporadas = `temporadas.html?obra=${encodeURIComponent(obra.id)}`;
-  $('#volver').href = urlTemporadas;
-  $('#volver').textContent = `← ${obra.nombre}`;
+  const urlTemporadas = () => `temporadas.html?obra=${encodeURIComponent(obra.id)}`;
+  const pintarVolver = () => { $('#volver').href = urlTemporadas(); $('#volver').textContent = `← ${obra.nombre}`; };
+  pintarVolver();
+
+  const hermanas = (await API.obtenerObras({ tipo_obra: obra.tipo_obra })).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  const opcionesObra = () => hermanas.map((o) => `<option value="${esc(o.id)}" ${o.id === obra.id ? 'selected' : ''}>${esc(o.nombre)}</option>`).join('');
+  const PLATAFORMAS = esAnime ? C.PLATAFORMAS : C.PLATAFORMAS_MANGA;
+  const etiquetaEstado = (e) => (!esAnime && e === 'En emisión' ? 'En publicación' : e);
+  // fichas antiguas de manga que tenían el año en «temporada»
+  const anioPublicacion = (d) => d.anio_publicacion || (/^\d{4}$/.test(d.temporada || '') ? d.temporada : '');
+
+  /* Cambia el formulario a otra obra del índice */
+  async function mover(destinoId) {
+    const origen = obra;
+    await API.moverTemporada(origen.id, temp.id, destinoId);
+    obra = await API.obtenerObra(destinoId);
+    temp = obra.temporadas.find((t) => t.id === temp.id);
+    history.replaceState(null, '', `formulario.html?obra=${encodeURIComponent(obra.id)}&temporada=${encodeURIComponent(temp.id)}`);
+    pintarVolver();
+    const resto = await API.obtenerObra(origen.id);
+    if (resto && !resto.temporadas.length && await confirmar(`«${resto.nombre}» se ha quedado sin formularios. ¿Eliminarla del índice?`)) {
+      await API.eliminarObra(resto.id);
+      hermanas.splice(hermanas.findIndex((o) => o.id === resto.id), 1);
+    }
+  }
 
   const T = {
     creador: esAnime ? 'Creador' : 'Autor', estudio: esAnime ? 'Estudio de animación' : 'Editorial',
-    temporada: esAnime ? 'Temporada / año' : 'Año / parte', episodios: esAnime ? 'Episodios' : 'Capítulos',
-    duracion: esAnime ? 'Duración' : 'Tomos', viendo: esAnime ? 'Viendo' : 'Viendo (leyendo)',
+    episodios: esAnime ? 'Episodios' : 'Capítulos',
+    duracion: esAnime ? 'Duración' : 'Tomos',
   };
   const LISTAS = [['personajes', 'Personajes favoritos'], ...(esAnime ? [['openings', 'Openings'], ['endings', 'Endings']] : [])];
 
@@ -27,6 +49,7 @@
     const dato = (etq, v, clase = '') => `<div class="field ${clase}"><span class="etq">${etq}</span><p class="dato">${esc(v || '—')}</p></div>`;
     const nombre = temp.nombre || obra.nombre;
     caja.innerHTML = `
+      <div class="obra-padre"><span>Obra: <strong>${esc(obra.nombre)}</strong></span><button class="btn ghost" id="cambiarObra">Cambiar</button></div>
       <div class="ficha">
         <div class="lateral">${portada(temp.portada, nombre)}<div>${estrellas(temp.estrellas)}</div></div>
         <div>
@@ -35,23 +58,24 @@
             <div class="campos">
               ${dato(T.creador, temp.creador)}${dato(T.estudio, temp.estudio)}
               ${dato('Género', temp.genero)}${dato('Tipo', temp.tipo)}
-              ${dato(T.temporada, temp.temporada)}${dato(T.episodios, temp.episodios)}
-              ${dato(T.duracion, temp.duracion)}${dato('Estado', temp.estado_emision)}
-              ${dato('Temporada de emisión', temp.temporada_emision)}${dato('Día de emisión', temp.dia_emision)}
+              ${dato(T.episodios, temp.episodios)}${dato(T.duracion, temp.duracion)}
+              ${dato('Estado', etiquetaEstado(temp.estado_emision))}
+              ${esAnime ? dato('Temporada de emisión', temp.temporada_emision) + dato('Día de emisión', temp.dia_emision)
+                : dato('Año de publicación', anioPublicacion(temp))}
               ${dato('Sinopsis', temp.sinopsis, 'ancho')}
             </div>
           </section>
           <section class="panel">
             <h2>Mi calificación</h2>
             <div class="campos">
-              <div class="field"><span class="etq">Progreso</span>${insignia(temp.progreso)}</div>
+              <div class="field"><span class="etq">Progreso</span>${insignia(temp.progreso, obra.tipo_obra)}</div>
               ${dato('Plataforma', (temp.plataformas || []).join(', '))}
               <div class="ancho">${C.ATRIBUTOS.map((a) => {
                 const v = Number(temp.atributos?.[a]) || 0;
                 return `<div class="atributo"><span>${a}</span><div class="medidor"><span style="width:${v}%"></span></div><span>${v}%</span></div>`;
               }).join('')}</div>
               ${LISTAS.map(([k, etq]) => `<div class="field"><span class="etq">${etq}</span>${temp[k]?.length
-                ? `<ol class="dato-lista">${temp[k].map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : '<p class="dato">—</p>'}</div>`).join('')}
+                ? `<${k === 'personajes' ? 'ul' : 'ol'} class="dato-lista">${temp[k].map((x) => `<li>${esc(x)}</li>`).join('')}</${k === 'personajes' ? 'ul' : 'ol'}>` : '<p class="dato">—</p>'}</div>`).join('')}
               ${dato('Momentos favoritos', temp.momentos, 'ancho')}
             </div>
           </section>
@@ -62,10 +86,17 @@
         </div>
       </div>`;
     $('#editar').onclick = editarFicha;
+    $('#cambiarObra').onclick = async () => {
+      const form = await dialogo(`<h2>Cambiar de obra</h2><div class="field"><label for="destino">Obra del índice</label>
+        <select class="select" id="destino" name="destino">${opcionesObra()}</select></div>`, 'Mover');
+      if (!form || form.elements.destino.value === obra.id) return;
+      try { await mover(form.elements.destino.value); verFicha(); aviso(`Movido a «${obra.nombre}».`); }
+      catch (err) { aviso(err.message, true); }
+    };
     $('#eliminar').onclick = async () => {
       if (!await confirmar(`¿Eliminar el formulario «${nombre}»?`)) return;
       await API.eliminarTemporada(obra.id, temp.id);
-      location.href = urlTemporadas;
+      location.href = urlTemporadas();
     };
   }
 
@@ -82,13 +113,14 @@
       const todas = actual && !opciones.includes(actual) ? [...opciones, actual] : opciones;
       return `<div class="field"><label for="${campo}">${etq}</label><select class="select" id="${campo}" name="${campo}">
         ${vacio ? '<option value="">—</option>' : ''}
-        ${todas.map((o) => `<option value="${esc(o)}" ${o === actual ? 'selected' : ''}>${esc(campo === 'progreso' && o === 'Viendo' ? T.viendo : o)}</option>`).join('')}
+        ${todas.map((o) => `<option value="${esc(o)}" ${o === actual ? 'selected' : ''}>${esc(campo === 'progreso' ? etiquetaProgreso(o, obra.tipo_obra) : campo === 'estado_emision' ? etiquetaEstado(o) : o)}</option>`).join('')}
       </select></div>`;
     };
     const [estacion, anio] = (d.temporada_emision || '').split(' ');
-    const otras = (d.plataformas || []).filter((p) => !C.PLATAFORMAS.includes(p));
+    const otras = (d.plataformas || []).filter((p) => !PLATAFORMAS.includes(p));
 
     caja.innerHTML = `
+      <div class="obra-padre"><label for="obraDestino">Obra:</label><select class="select" id="obraDestino">${opcionesObra()}</select></div>
       <form class="ficha" id="form">
         <div class="lateral">
           <div id="vista"></div>
@@ -96,10 +128,8 @@
           <input type="file" id="fichero" accept="image/*" style="position:absolute;opacity:0;width:1px;height:1px">
           <button type="button" class="btn ghost" id="sinImagen">Quitar portada</button>
           <div id="vistaEstrellas"></div>
-          <div class="field"><label for="estrellas">Estrellas (0 = sin puntuar)</label>
-            <select class="select" id="estrellas" name="estrellas">
-              ${[0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5].map((n) => `<option value="${n}" ${Number(d.estrellas || 0) === n ? 'selected' : ''}>${n}</option>`).join('')}
-            </select></div>
+          <input class="input nota-estrellas" id="estrellas" name="estrellas" type="number" min="0" max="5" step="0.5"
+            value="${Number(d.estrellas) || 0}" aria-label="Estrellas, de 0 a 5">
         </div>
         <div>
           <section class="panel">
@@ -108,15 +138,17 @@
               <div class="field ancho"><label for="nombre">Nombre</label><input class="input" id="nombre" name="nombre" required value="${esc(d.nombre)}"></div>
               ${texto('creador', T.creador)}${texto('estudio', T.estudio)}
               ${texto('genero', 'Género')}${desplegable('tipo', 'Tipo', C.TIPOS[obra.tipo_obra], d.tipo)}
-              ${texto('temporada', T.temporada)}${texto('episodios', T.episodios)}
-              ${texto('duracion', T.duracion)}${desplegable('estado_emision', 'Estado', C.ESTADOS_EMISION, d.estado_emision)}
-              <div class="field"><label for="estacion">Temporada de emisión</label>
+              ${texto('episodios', T.episodios)}${texto('duracion', T.duracion)}
+              ${desplegable('estado_emision', 'Estado', C.ESTADOS_EMISION, d.estado_emision)}
+              ${esAnime ? `<div class="field"><label for="estacion">Temporada de emisión</label>
                 <div style="display:flex;gap:8px">
                   <select class="select" id="estacion" name="estacion"><option value="">—</option>
                     ${C.ESTACIONES.map((e) => `<option ${e === estacion ? 'selected' : ''}>${e}</option>`).join('')}</select>
                   <input class="input" name="anio" type="number" min="1950" max="2100" placeholder="Año" aria-label="Año de emisión" value="${esc(anio)}">
                 </div></div>
-              ${desplegable('dia_emision', 'Día de emisión', C.DIAS, d.dia_emision)}
+              ${desplegable('dia_emision', 'Día de emisión', C.DIAS, d.dia_emision)}`
+              : `<div class="field"><label for="anio_publicacion">Año de publicación</label>
+                <input class="input" id="anio_publicacion" name="anio_publicacion" type="number" min="1900" max="2100" value="${esc(anioPublicacion(d))}"></div>`}
               <div class="field ancho"><label for="sinopsis">Sinopsis</label><textarea class="textarea" id="sinopsis" name="sinopsis">${esc(d.sinopsis)}</textarea></div>
             </div>
           </section>
@@ -124,9 +156,9 @@
             <h2>Mi calificación</h2>
             <div class="campos">
               ${desplegable('progreso', 'Progreso', ['Completado', 'Viendo', 'Pendiente', 'En pausa', 'Dropeado'], d.progreso, false)}
-              ${`<div class="field"><label for="otra">Otra plataforma</label><input class="input" id="otra" name="otra" value="${esc(otras.join(', '))}" placeholder="Separadas por comas"></div>`}
-              <div class="field ancho"><span class="etq">Plataforma</span><div class="chips">
-                ${C.PLATAFORMAS.map((p) => `<label class="chip"><input type="checkbox" name="plataforma" value="${p}" ${d.plataformas?.includes(p) ? 'checked' : ''}>${p}</label>`).join('')}
+              <div class="field ancho"><span class="etq">Plataformas</span><div class="chips">
+                ${PLATAFORMAS.map((p) => `<label class="chip"><input type="checkbox" name="plataforma" value="${p}" ${d.plataformas?.includes(p) ? 'checked' : ''}>${p}</label>`).join('')}
+                <input class="input otra-plataforma" name="otra" value="${esc(otras.join(', '))}" placeholder="Otra plataforma" aria-label="Otra plataforma">
               </div></div>
               <div class="ancho">${C.ATRIBUTOS.map((a, i) => {
                 const v = Number(d.atributos?.[a]) || 0;
@@ -161,7 +193,7 @@
     pintarEstrellas();
     LISTAS.forEach(([k]) => pintarLista(k));
 
-    $('#estrellas').onchange = pintarEstrellas;
+    $('#estrellas').oninput = pintarEstrellas;
     $('#fichero').onchange = async (e) => {
       if (!e.target.files[0]) return;
       try { imagen = await API.subirPortada(e.target.files[0]); pintarImagen(); }
@@ -178,27 +210,35 @@
       const { k, i } = e.target.dataset;
       if (k) { listas[k].splice(Number(i), 1); pintarLista(k); }
     });
-    $('#cancelar').onclick = () => { if (temp) verFicha(); else location.href = urlTemporadas; };
+    $('#cancelar').onclick = () => { if (temp) verFicha(); else location.href = urlTemporadas(); };
 
     form.onsubmit = async (e) => {
       e.preventDefault();
       form.querySelectorAll('[data-lista]').forEach(anadirALista); // lo escrito sin pulsar Enter no se pierde
       const f = new FormData(form);
       const v = (n) => String(f.get(n) || '').trim();
-      if (Boolean(v('estacion')) !== Boolean(v('anio'))) return aviso('Indica estación y año de emisión (o deja los dos vacíos).', true);
+      if (esAnime && Boolean(v('estacion')) !== Boolean(v('anio'))) return aviso('Indica estación y año de emisión (o deja los dos vacíos).', true);
       const datos = {
         id: temp?.id, portada: imagen, estrellas: Number(v('estrellas')),
-        temporada_emision: v('estacion') ? `${v('estacion')} ${v('anio')}` : '',
+        ...(esAnime
+          ? { temporada_emision: v('estacion') ? `${v('estacion')} ${v('anio')}` : '', dia_emision: v('dia_emision') }
+          : { anio_publicacion: v('anio_publicacion') }),
         plataformas: [...new Set([...f.getAll('plataforma'), ...v('otra').split(',').map((s) => s.trim()).filter(Boolean)])],
         atributos: Object.fromEntries([...form.querySelectorAll('[data-atributo]')].map((r) => [r.dataset.atributo, Number(r.value)])),
         ...listas,
       };
-      ['nombre', 'creador', 'estudio', 'genero', 'tipo', 'temporada', 'episodios', 'duracion', 'estado_emision', 'dia_emision', 'sinopsis', 'progreso', 'momentos']
+      ['nombre', 'creador', 'estudio', 'genero', 'tipo', 'episodios', 'duracion', 'estado_emision', 'sinopsis', 'progreso', 'momentos']
         .forEach((n) => { datos[n] = v(n); });
       $('#guardar').disabled = true;
       try {
+        const destinoId = $('#obraDestino').value;
+        if (!temp && destinoId !== obra.id) { // formulario nuevo: se crea directamente en la obra elegida
+          obra = await API.obtenerObra(destinoId);
+          pintarVolver();
+        }
         temp = await API.guardarTemporada(obra.id, datos);
         history.replaceState(null, '', `formulario.html?obra=${encodeURIComponent(obra.id)}&temporada=${encodeURIComponent(temp.id)}`);
+        if (destinoId !== obra.id) await mover(destinoId);
         verFicha();
         window.scrollTo(0, 0);
         aviso('Guardado.');

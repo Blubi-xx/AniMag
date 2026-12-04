@@ -1,5 +1,5 @@
 (async function () {
-  const { $, esc, insignia, portada, miniatura, aviso, dialogo, confirmar } = UI;
+  const { $, esc, etiquetaProgreso, insignia, portada, miniatura, aviso, dialogo, confirmar } = UI;
   const { PROGRESOS } = API.CONSTANTES;
   const params = new URLSearchParams(location.search);
   const estado = {
@@ -9,8 +9,11 @@
   let obras = [];
 
   const ETIQUETAS = { Pendiente: 'Pendientes', Completado: 'Completados', Dropeado: 'Dropeados' };
-  $('#progreso').innerHTML = '<option value="">Todos</option>' +
-    PROGRESOS.map((p) => `<option value="${p}">${ETIQUETAS[p] || p}</option>`).join('');
+  function pintarFiltro() {
+    $('#progreso').innerHTML = '<option value="">Todos</option>' + PROGRESOS
+      .map((p) => `<option value="${p}">${ETIQUETAS[p] || etiquetaProgreso(p, estado.tipo)}</option>`).join('');
+    $('#progreso').value = estado.progreso;
+  }
 
   const progresosDe = (o) => o.temporadas.length ? [...new Set(o.temporadas.map((t) => t.progreso))] : [o.progreso_base];
 
@@ -30,7 +33,7 @@
           <span class="num">${numeros.get(o.id)}</span>
           ${portada(miniatura(o), o.nombre, 'cover mini')}
           <span class="titulo">${esc(o.nombre)}<small>${o.temporadas.length ? `${o.temporadas.length} formulario(s)` : 'Sin formulario'}</small></span>
-          <span>${progresosDe(o).map(insignia).join(' ')}</span>
+          <span>${progresosDe(o).map((p) => insignia(p, o.tipo_obra)).join(' ')}</span>
         </a>
         ${estado.eliminando ? `<button class="quitar" data-id="${esc(o.id)}" aria-label="Eliminar ${esc(o.nombre)}">✖</button>` : ''}
       </li>`).join('') : '<li><span class="vacio">No hay obras que coincidan.</span></li>';
@@ -42,6 +45,7 @@
     if (!e.target.dataset.tipo) return;
     estado.tipo = e.target.dataset.tipo;
     history.replaceState(null, '', `?tipo=${estado.tipo}`);
+    pintarFiltro();
     pintar();
   };
   $('#buscar').oninput = (e) => { estado.texto = e.target.value; pintar(); };
@@ -67,7 +71,7 @@
       <h2>Añadir ${estado.tipo === 'anime' ? 'anime' : 'manga'}</h2>
       <div class="field"><label for="n">Nombre</label><input class="input" id="n" name="nombre" required autofocus></div>
       <div class="field"><label for="p">Progreso</label><select class="select" id="p" name="progreso">
-        ${PROGRESOS.map((p) => `<option ${p === 'Pendiente' ? 'selected' : ''}>${p}</option>`).join('')}</select></div>`, 'Añadir');
+        ${PROGRESOS.map((p) => `<option value="${p}" ${p === 'Pendiente' ? 'selected' : ''}>${etiquetaProgreso(p, estado.tipo)}</option>`).join('')}</select></div>`, 'Añadir');
     if (!f) return;
     try {
       await API.guardarObra({ tipo_obra: estado.tipo, nombre: f.elements.nombre.value, progreso_base: f.elements.progreso.value });
@@ -94,5 +98,6 @@
     } catch (err) { aviso('No se pudo importar: ' + err.message, true); }
   };
 
+  pintarFiltro();
   await recargar();
 })();

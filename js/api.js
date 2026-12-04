@@ -11,7 +11,7 @@
                creado_en, temporadas:[Temporada] }
    Temporada { id, nombre, creador, estudio, genero, tipo, temporada,
                episodios, duracion, estado_emision,
-               temporada_emision:'Otoño 2026', dia_emision:'Lunes',
+               temporada_emision:'Otoño 2026', dia_emision:'Lunes', anio_publicacion,
                sinopsis, progreso, plataformas:[], atributos:{...0-100},
                personajes:[], openings:[], endings:[], momentos,
                portada, estrellas:0-5 }
@@ -32,6 +32,7 @@
     ESTACIONES: ['Invierno', 'Primavera', 'Verano', 'Otoño'],
     DIAS: ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'],
     ATRIBUTOS: ['Romántico', 'Divertido', 'Triste', 'Emocionante', 'Frustrante'],
+    PLATAFORMAS_MANGA: ['Físico', 'MangaOni', 'ManhwaWeb', 'InManga', 'MangaDex', 'Novel Cool'],
     PLATAFORMAS: ['Anime id', 'Netflix', 'Prime Video', 'AnimeFLV', 'AnimeFlash', 'AnimeFenix', 'AnimeMew', 'JKAnime', 'MonosChinos'],
   });
 
@@ -96,7 +97,7 @@
     return Object.assign({
       id: nuevoId(), nombre: '', creador: '', estudio: '', genero: '', tipo: '', temporada: '',
       episodios: '', duracion: '', estado_emision: '', temporada_emision: '', dia_emision: '',
-      sinopsis: '', progreso: 'Pendiente', plataformas: [],
+      sinopsis: '', anio_publicacion: '', progreso: 'Pendiente', plataformas: [],
       atributos: Object.fromEntries(CONSTANTES.ATRIBUTOS.map((a) => [a, 0])),
       personajes: [], openings: [], endings: [], momentos: '', portada: '', estrellas: 0,
     }, datos);
@@ -202,6 +203,22 @@
     escribir(db);
   }
 
+  // PUT /api/temporadas/{id}/obra   body: { obra_id: destinoId }
+  async function moverTemporada(origenId, temporadaId, destinoId) {
+    const db = leer();
+    const origen = db.obras.find((o) => o.id === origenId);
+    const destino = db.obras.find((o) => o.id === destinoId);
+    const i = origen ? origen.temporadas.findIndex((t) => t.id === temporadaId) : -1;
+    if (i < 0 || !destino) throw new Error('No se pudo mover: la obra o el formulario ya no existen.');
+    if (origen.tipo_obra !== destino.tipo_obra) throw new Error('Solo se puede mover entre obras del mismo tipo.');
+    if (origen !== destino) {
+      const [temp] = origen.temporadas.splice(i, 1);
+      temp.nombre = temp.nombre || origen.nombre;
+      destino.temporadas.push(temp);
+      escribir(db);
+    }
+  }
+
   // POST /api/portadas  (multipart; en FastAPI necesita python-multipart)
   // Backend: const fd = new FormData(); fd.append('archivo', file);
   //          return (await (await fetch('/api/portadas',{method:'POST',body:fd})).json()).url;
@@ -238,20 +255,12 @@
   async function obtenerEstadisticas() {
     const { obras } = leer();
     const vacio = () => Object.fromEntries(CONSTANTES.PROGRESOS.map((p) => [p, 0]));
-    const res = { anime: vacio(), manga: vacio(), sin_formulario: 0, obras: { anime: 0, manga: 0 }, atributos: {}, fichas_valoradas: 0 };
-    const sumas = Object.fromEntries(CONSTANTES.ATRIBUTOS.map((a) => [a, 0]));
+    const res = { anime: vacio(), manga: vacio(), sin_formulario: 0, obras: { anime: 0, manga: 0 } };
     obras.forEach((o) => {
       res.obras[o.tipo_obra]++;
       if (!o.temporadas.length) { res.sin_formulario++; res[o.tipo_obra][o.progreso_base]++; return; }
-      o.temporadas.forEach((t) => {
-        res[o.tipo_obra][t.progreso]++;
-        if (CONSTANTES.ATRIBUTOS.some((a) => t.atributos?.[a] > 0)) { // sin valorar no cuenta en la media
-          res.fichas_valoradas++;
-          CONSTANTES.ATRIBUTOS.forEach((a) => { sumas[a] += Number(t.atributos[a]) || 0; });
-        }
-      });
+      o.temporadas.forEach((t) => { res[o.tipo_obra][t.progreso]++; });
     });
-    CONSTANTES.ATRIBUTOS.forEach((a) => { res.atributos[a] = res.fichas_valoradas ? Math.round(sumas[a] / res.fichas_valoradas) : 0; });
     return res;
   }
 
@@ -357,7 +366,7 @@
 
   window.API = Object.freeze({
     CONSTANTES, obtenerObras, obtenerObra, guardarObra, eliminarObra,
-    guardarTemporada, eliminarTemporada, subirPortada, obtenerNoticias,
+    guardarTemporada, eliminarTemporada, moverTemporada, subirPortada, obtenerNoticias,
     obtenerEstadisticas, consultarIA, exportarDatos, importarDatos, cargarEjemplos,
   });
 })();

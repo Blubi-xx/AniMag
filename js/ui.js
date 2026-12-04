@@ -8,7 +8,9 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   const claseProgreso = (p) => 'p-' + String(p).toLowerCase().replace(/\s/g, '-');
-  const insignia = (p) => `<span class="badge ${claseProgreso(p)}">${esc(p)}</span>`;
+  // en mangas «Viendo» se muestra como «Leyendo»; el valor guardado no cambia
+  const etiquetaProgreso = (p, tipo) => (tipo === 'manga' && p === 'Viendo' ? 'Leyendo' : p);
+  const insignia = (p, tipo) => `<span class="badge ${claseProgreso(p)}">${esc(etiquetaProgreso(p, tipo))}</span>`;
 
   function portada(src, titulo, clase = 'cover') {
     if (src) return `<div class="${clase}"><img src="${esc(src)}" alt="Portada de ${esc(titulo)}" loading="lazy"></div>`;
@@ -90,5 +92,5 @@
   window.addEventListener('unhandledrejection', (e) => aviso(e.reason?.message || 'Ha ocurrido un error.', true));
   cabecera();
 
-  window.UI = { $, esc, insignia, portada, estrellas, miniatura, temporadaActual, indiceTemporada, temporadaDesdeIndice, diaDeHoy, aviso, dialogo, confirmar };
+  window.UI = { $, esc, etiquetaProgreso, insignia, portada, estrellas, miniatura, temporadaActual, indiceTemporada, temporadaDesdeIndice, diaDeHoy, aviso, dialogo, confirmar };
 })();
