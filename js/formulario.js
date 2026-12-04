@@ -42,12 +42,19 @@
     episodios: esAnime ? 'Episodios' : 'Capítulos',
     duracion: esAnime ? 'Duración' : 'Tomos',
   };
-  const LISTAS = [['personajes', 'Personajes favoritos'], ...(esAnime ? [['openings', 'Openings'], ['endings', 'Endings']] : [])];
+  const LISTAS_INFO = esAnime ? [['openings', 'Openings'], ['endings', 'Endings']] : []; // van bajo la sinopsis
+  const LISTAS_NOTA = [['personajes', 'Personajes favoritos']];
+  const LISTAS = [...LISTAS_NOTA, ...LISTAS_INFO];
 
   /* ---------------- vista ---------------- */
   function verFicha() {
     const dato = (etq, v, clase = '') => `<div class="field ${clase}"><span class="etq">${etq}</span><p class="dato">${esc(v || '—')}</p></div>`;
     const nombre = temp.nombre || obra.nombre;
+    const listaVista = ([k, etq]) => {
+      const etiqueta = k === 'personajes' ? 'ul' : 'ol';
+      return `<div class="field"><span class="etq">${etq}</span>${temp[k]?.length
+        ? `<${etiqueta} class="dato-lista">${temp[k].map((x) => `<li>${esc(x)}</li>`).join('')}</${etiqueta}>` : '<p class="dato">—</p>'}</div>`;
+    };
     caja.innerHTML = `
       <div class="obra-padre"><span>Obra: <strong>${esc(obra.nombre)}</strong></span><button class="btn ghost" id="cambiarObra">Cambiar</button></div>
       <div class="ficha">
@@ -61,8 +68,10 @@
               ${dato(T.episodios, temp.episodios)}${dato(T.duracion, temp.duracion)}
               ${dato('Estado', etiquetaEstado(temp.estado_emision))}
               ${esAnime ? dato('Temporada de emisión', temp.temporada_emision) + dato('Día de emisión', temp.dia_emision)
+                + dato('Fecha de estreno', temp.fecha_inicio_emision?.split('-').reverse().join('/'))
                 : dato('Año de publicación', anioPublicacion(temp))}
               ${dato('Sinopsis', temp.sinopsis, 'ancho')}
+              ${LISTAS_INFO.map(listaVista).join('')}
             </div>
           </section>
           <section class="panel">
@@ -74,9 +83,8 @@
                 const v = Number(temp.atributos?.[a]) || 0;
                 return `<div class="atributo"><span>${a}</span><div class="medidor"><span style="width:${v}%"></span></div><span>${v}%</span></div>`;
               }).join('')}</div>
-              ${LISTAS.map(([k, etq]) => `<div class="field"><span class="etq">${etq}</span>${temp[k]?.length
-                ? `<${k === 'personajes' ? 'ul' : 'ol'} class="dato-lista">${temp[k].map((x) => `<li>${esc(x)}</li>`).join('')}</${k === 'personajes' ? 'ul' : 'ol'}>` : '<p class="dato">—</p>'}</div>`).join('')}
-              ${dato('Momentos favoritos', temp.momentos, 'ancho')}
+              ${LISTAS_NOTA.map(listaVista).join('')}
+              ${dato('Reseña personal', temp.momentos, 'ancho')}
             </div>
           </section>
           <div class="acciones">
@@ -119,6 +127,9 @@
     const [estacion, anio] = (d.temporada_emision || '').split(' ');
     const otras = (d.plataformas || []).filter((p) => !PLATAFORMAS.includes(p));
 
+    const listaEdicion = ([k, etq]) => `<div class="field ancho"><label for="n-${k}">${etq}</label>
+      <input class="input" id="n-${k}" data-lista="${k}" placeholder="Escribe y presiona Enter"><div class="chips" id="c-${k}"></div></div>`;
+
     caja.innerHTML = `
       <div class="obra-padre"><label for="obraDestino">Obra:</label><select class="select" id="obraDestino">${opcionesObra()}</select></div>
       <form class="ficha" id="form">
@@ -135,7 +146,10 @@
           <section class="panel">
             <h2>Info</h2>
             <div class="campos">
-              <div class="field ancho"><label for="nombre">Nombre</label><input class="input" id="nombre" name="nombre" required value="${esc(d.nombre)}"></div>
+              <div class="field ancho con-sugerencias"><label for="nombre">Nombre</label>
+                <input class="input" id="nombre" name="nombre" required value="${esc(d.nombre)}" autocomplete="off"
+                  role="combobox" aria-expanded="false" aria-controls="sugerenciasNombre" aria-autocomplete="list">
+                <div class="desplegable" id="sugerenciasNombre" role="listbox" hidden></div></div>
               ${texto('creador', T.creador)}${texto('estudio', T.estudio)}
               ${texto('genero', 'Género')}${desplegable('tipo', 'Tipo', C.TIPOS[obra.tipo_obra], d.tipo)}
               ${texto('episodios', T.episodios)}${texto('duracion', T.duracion)}
@@ -146,10 +160,13 @@
                     ${C.ESTACIONES.map((e) => `<option ${e === estacion ? 'selected' : ''}>${e}</option>`).join('')}</select>
                   <input class="input" name="anio" type="number" min="1950" max="2100" placeholder="Año" aria-label="Año de emisión" value="${esc(anio)}">
                 </div></div>
-              ${desplegable('dia_emision', 'Día de emisión', C.DIAS, d.dia_emision)}`
+              ${desplegable('dia_emision', 'Día de emisión', C.DIAS, d.dia_emision)}
+              <div class="field"><label for="fecha_inicio_emision">Fecha de estreno</label>
+                <input class="input" id="fecha_inicio_emision" name="fecha_inicio_emision" type="date" value="${esc(d.fecha_inicio_emision)}"></div>`
               : `<div class="field"><label for="anio_publicacion">Año de publicación</label>
                 <input class="input" id="anio_publicacion" name="anio_publicacion" type="number" min="1900" max="2100" value="${esc(anioPublicacion(d))}"></div>`}
               <div class="field ancho"><label for="sinopsis">Sinopsis</label><textarea class="textarea" id="sinopsis" name="sinopsis">${esc(d.sinopsis)}</textarea></div>
+              ${LISTAS_INFO.map(listaEdicion).join('')}
             </div>
           </section>
           <section class="panel">
@@ -164,9 +181,8 @@
                 const v = Number(d.atributos?.[a]) || 0;
                 return `<div class="atributo"><label for="a${i}">${a}</label><input type="range" id="a${i}" data-atributo="${a}" min="0" max="100" step="5" value="${v}"><output>${v}%</output></div>`;
               }).join('')}</div>
-              ${LISTAS.map(([k, etq]) => `<div class="field ancho"><label for="n-${k}">${etq}</label>
-                <input class="input" id="n-${k}" data-lista="${k}" placeholder="Escribe y presiona Enter"><div class="chips" id="c-${k}"></div></div>`).join('')}
-              <div class="field ancho"><label for="momentos">Momentos favoritos</label><textarea class="textarea" id="momentos" name="momentos">${esc(d.momentos)}</textarea></div>
+              ${LISTAS_NOTA.map(listaEdicion).join('')}
+              <div class="field ancho"><label for="momentos">Reseña personal</label><textarea class="textarea" id="momentos" name="momentos">${esc(d.momentos)}</textarea></div>
             </div>
           </section>
           <div class="acciones">
@@ -192,6 +208,12 @@
     pintarImagen();
     pintarEstrellas();
     LISTAS.forEach(([k]) => pintarLista(k));
+
+    activarSugerencias(form, (portadaNueva) => {
+      if (imagen) return; // la portada elegida a mano no se toca
+      imagen = portadaNueva;
+      pintarImagen();
+    }, () => Boolean(imagen));
 
     $('#estrellas').oninput = pintarEstrellas;
     $('#fichero').onchange = async (e) => {
@@ -221,7 +243,7 @@
       const datos = {
         id: temp?.id, portada: imagen, estrellas: Number(v('estrellas')),
         ...(esAnime
-          ? { temporada_emision: v('estacion') ? `${v('estacion')} ${v('anio')}` : '', dia_emision: v('dia_emision') }
+          ? { temporada_emision: v('estacion') ? `${v('estacion')} ${v('anio')}` : '', dia_emision: v('dia_emision'), fecha_inicio_emision: v('fecha_inicio_emision') }
           : { anio_publicacion: v('anio_publicacion') }),
         plataformas: [...new Set([...f.getAll('plataforma'), ...v('otra').split(',').map((s) => s.trim()).filter(Boolean)])],
         atributos: Object.fromEntries([...form.querySelectorAll('[data-atributo]')].map((r) => [r.dataset.atributo, Number(r.value)])),
@@ -244,6 +266,90 @@
         aviso('Guardado.');
       } catch (err) { aviso(err.message, true); $('#guardar').disabled = false; }
     };
+  }
+
+  /* ---------------- autocompletado del nombre (Jikan) ---------------- */
+  function activarSugerencias(form, ponerPortada, hayPortada) {
+    const campo = $('#nombre');
+    const panel = $('#sugerenciasNombre');
+    let espera, peticion, resultados = [], marcada = -1;
+
+    const cerrar = () => {
+      clearTimeout(espera);
+      peticion?.abort();
+      panel.hidden = true;
+      campo.setAttribute('aria-expanded', 'false');
+      marcada = -1;
+    };
+    const abrir = (html) => { panel.innerHTML = html; panel.hidden = false; campo.setAttribute('aria-expanded', 'true'); };
+
+    async function buscar(texto) {
+      peticion = new AbortController();
+      const { signal } = peticion;
+      abrir('<p class="estado">Buscando…</p>');
+      try {
+        const lista = await API.buscarSugerencias(texto, obra.tipo_obra, { signal });
+        if (signal.aborted) return;
+        resultados = lista;
+        marcada = -1;
+        abrir(lista.length ? lista.map((s, i) => `
+          <button type="button" class="sugerencia" role="option" aria-selected="false" data-i="${i}" tabindex="-1">
+            ${portada(s.miniatura, s.titulo, 'cover mini')}
+            <span><strong>${esc(s.titulo)}</strong><small>${esc([s.tipo, s.anio, s.episodios && `${s.episodios} ${esAnime ? 'ep.' : 'cap.'}`].filter(Boolean).join(' · '))}</small></span>
+          </button>`).join('') : '<p class="estado">Sin resultados</p>');
+      } catch (err) {
+        if (!signal.aborted) abrir('<p class="estado">MyAnimeList no responde ahora mismo</p>');
+      }
+    }
+
+    async function elegir(s) {
+      cerrar();
+      // el nombre solo se completa si estaba a medias (así no se pierde un «T-2» tuyo)
+      if (s.titulo.toLowerCase().startsWith(campo.value.trim().toLowerCase())) campo.value = s.titulo;
+      const rellenar = (n, valor) => { const el = form.elements[n]; if (el && valor && ['', '?'].includes(el.value.trim())) el.value = valor; };
+      rellenar('estudio', s.estudio);
+      rellenar('genero', s.genero);
+      rellenar('episodios', s.episodios);
+      rellenar('sinopsis', s.sinopsis);
+      if (!esAnime) rellenar('anio_publicacion', s.anio);
+      else if (!form.elements.estacion.value && !form.elements.anio.value && s.estacion && s.anio) {
+        form.elements.estacion.value = s.estacion;
+        form.elements.anio.value = s.anio;
+      }
+      if (s.portada && !hayPortada()) {
+        $('#guardar').disabled = true; // esperar a la portada antes de guardar
+        const nueva = await API.importarPortada(s.portada);
+        if (!form.isConnected) return;
+        ponerPortada(nueva);
+        $('#guardar').disabled = false;
+      }
+    }
+
+    campo.addEventListener('input', () => {
+      cerrar();
+      const texto = campo.value.trim();
+      if (texto.length >= 3) espera = setTimeout(() => buscar(texto), 450);
+    });
+    campo.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') return cerrar();
+      const opciones = [...panel.querySelectorAll('.sugerencia')];
+      if (panel.hidden || !opciones.length) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const paso = e.key === 'ArrowDown' ? 1 : -1;
+        marcada = marcada < 0 && paso < 0 ? opciones.length - 1 : (marcada + paso + opciones.length) % opciones.length;
+        opciones.forEach((o, i) => o.setAttribute('aria-selected', String(i === marcada)));
+      } else if (e.key === 'Enter' && marcada >= 0) {
+        e.preventDefault();
+        elegir(resultados[marcada]);
+      }
+    });
+    campo.addEventListener('blur', cerrar);
+    panel.addEventListener('mousedown', (e) => e.preventDefault()); // que el campo no pierda el foco
+    panel.addEventListener('click', (e) => {
+      const boton = e.target.closest('.sugerencia');
+      if (boton) elegir(resultados[Number(boton.dataset.i)]);
+    });
   }
 
   if (temp) verFicha(); else editarFicha();

@@ -58,5 +58,5 @@
     enviar(texto);
   };
 
-  burbuja('¡Hola! Soy Animag IA (por ahora en modo de prueba). ¿Qué te apetece ver o leer?');
+  burbuja('¡Hola! ¿Qué te apetece ver o leer hoy?');
 })();

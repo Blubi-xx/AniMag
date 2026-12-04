@@ -25,7 +25,7 @@
         <span class="titulo">${esc(t.nombre || obra.nombre)}<small>${esc([t.tipo, fecha(t)].filter(Boolean).join(' · ') || 'Sin tipo')}</small></span>
         ${insignia(t.progreso, obra.tipo_obra)}
       </a></li>`).join('')
-      : `<li><span class="vacio">${obra.temporadas.length ? 'Nada coincide con el filtro.' : 'Todavía no hay formularios. Crea el primero.'}</span></li>`;
+      : `<li><span class="vacio">${obra.temporadas.length ? 'Nada coincide con el filtro.' : 'Sin formularios.'}</span></li>`;
   }
   $('#buscar').oninput = pintar;
   $('#progreso').onchange = pintar;

@@ -1,5 +1,5 @@
 (async function () {
-  const { $, esc, etiquetaProgreso } = UI;
+  const { $, esc, etiquetaProgreso, portada } = UI;
   const { PROGRESOS } = API.CONSTANTES;
   const COLORES = { Viendo: '#4ade80', Completado: '#60a5fa', Pendiente: '#cbd5e1', 'En pausa': '#facc15', Dropeado: '#f87171' };
   const s = await API.obtenerEstadisticas();
@@ -9,7 +9,7 @@
     <section aria-label="${titulo}">
       <h2>${titulo} <span class="suave">· ${suma(tipo)} entradas</span></h2>
       <div class="cifras">${PROGRESOS.map((p) => `
-        <div class="cifra" style="color:${COLORES[p]}">${etiquetaProgreso(p, tipo)}<strong>${s[tipo][p]}</strong></div>`).join('')}
+        <a class="cifra" style="color:${COLORES[p]}" href="biblioteca.html?tipo=${tipo}&progreso=${encodeURIComponent(p)}">${etiquetaProgreso(p, tipo)}<strong>${s[tipo][p]}</strong></a>`).join('')}
       </div>
     </section>`).join('');
 
@@ -43,6 +43,15 @@
     }, () => barras(el, etiquetas, valores, total));
   });
 
-  $('#nota').textContent = `Cada formulario cuenta como una entrada (como en MAL). Hay ${s.obras.anime} animes y ${s.obras.manga} mangas en la biblioteca; `
-    + `${s.sin_formulario} aún sin formulario cuentan con su progreso general.`;
+  const v = await API.obtenerVitrinas();
+  $('#vitrinas').innerHTML = [
+    ['Viendo esta temporada', v.anime_viendo], ['Últimos animes completados', v.anime_completados],
+    ['Leyendo actualmente', v.manga_viendo], ['Últimos mangas completados', v.manga_completados],
+  ].map(([titulo, lista]) => `
+    <section class="panel vitrina">
+      <h2>${titulo}</h2>
+      ${lista.length ? `<div class="vitrina-filas">${lista.map((x) => `
+        <a class="tarjeta" href="formulario.html?obra=${encodeURIComponent(x.obra_id)}&temporada=${encodeURIComponent(x.temporada_id)}" title="${esc(x.titulo)}">
+          ${portada(x.portada, x.titulo)}<p>${esc(x.titulo)}</p></a>`).join('')}</div>` : '<div class="vacio">Sin datos todavía.</div>'}
+    </section>`).join('');
 })();

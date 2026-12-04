@@ -4,9 +4,12 @@
   const params = new URLSearchParams(location.search);
   const estado = {
     tipo: params.get('tipo') === 'manga' ? 'manga' : 'anime',
-    texto: '', progreso: '', orden: 'cronologico', eliminando: false,
+    texto: '', progreso: PROGRESOS.includes(params.get('progreso')) ? params.get('progreso') : '', orden: 'cronologico', plataforma: '', eliminando: false,
   };
   let obras = [];
+
+  const actualizarUrl = () => history.replaceState(null, '',
+    `?tipo=${estado.tipo}${estado.progreso ? `&progreso=${encodeURIComponent(estado.progreso)}` : ''}`);
 
   const ETIQUETAS = { Pendiente: 'Pendientes', Completado: 'Completados', Dropeado: 'Dropeados' };
   function pintarFiltro() {
@@ -14,6 +17,22 @@
       .map((p) => `<option value="${p}">${ETIQUETAS[p] || etiquetaProgreso(p, estado.tipo)}</option>`).join('');
     $('#progreso').value = estado.progreso;
   }
+
+  function pintarPlataformas() {
+    const base = estado.tipo === 'anime' ? API.CONSTANTES.PLATAFORMAS : API.CONSTANTES.PLATAFORMAS_MANGA;
+    const propias = obras.filter((o) => o.tipo_obra === estado.tipo)
+      .flatMap((o) => o.temporadas.flatMap((t) => t.plataformas || []));
+    const unicas = new Map(); // sin repetir por mayúsculas
+    [...base, ...propias.sort((a, b) => a.localeCompare(b, 'es'))].forEach((p) => {
+      if (p && p !== 'Otra' && !unicas.has(p.toLowerCase())) unicas.set(p.toLowerCase(), p);
+    });
+    if (!unicas.has(estado.plataforma)) estado.plataforma = '';
+    $('#plataforma').innerHTML = '<option value="">Todas las plataformas</option>' +
+      [...unicas].map(([valor, nombre]) => `<option value="${esc(valor)}">${esc(nombre)}</option>`).join('');
+    $('#plataforma').value = estado.plataforma;
+  }
+  const enPlataforma = (o) => !estado.plataforma
+    || o.temporadas.some((t) => (t.plataformas || []).some((p) => p.toLowerCase() === estado.plataforma));
 
   const progresosDe = (o) => o.temporadas.length ? [...new Set(o.temporadas.map((t) => t.progreso))] : [o.progreso_base];
 
@@ -23,7 +42,7 @@
     const delTipo = obras.filter((o) => o.tipo_obra === estado.tipo);
     // el número refleja el orden cronológico y no cambia al filtrar
     const numeros = new Map(delTipo.map((o, i) => [o.id, i + 1]));
-    const lista = delTipo.filter((o) => o.nombre.toLowerCase().includes(q) && (!estado.progreso || progresosDe(o).includes(estado.progreso)));
+    const lista = delTipo.filter((o) => o.nombre.toLowerCase().includes(q) && (!estado.progreso || progresosDe(o).includes(estado.progreso)) && enPlataforma(o));
     if (estado.orden !== 'cronologico') lista.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es') * (estado.orden === 'za' ? -1 : 1));
 
     $('#contador').textContent = `${lista.length} de ${delTipo.length} ${estado.tipo === 'anime' ? 'animes' : 'mangas'}`;
@@ -39,17 +58,20 @@
       </li>`).join('') : '<li><span class="vacio">No hay obras que coincidan.</span></li>';
   }
 
-  async function recargar() { obras = await API.obtenerObras(); pintar(); }
+  async function recargar() { obras = await API.obtenerObras(); pintarPlataformas(); pintar(); }
 
   $('#tipos').onclick = (e) => {
     if (!e.target.dataset.tipo) return;
     estado.tipo = e.target.dataset.tipo;
-    history.replaceState(null, '', `?tipo=${estado.tipo}`);
+    actualizarUrl();
     pintarFiltro();
+    estado.plataforma = '';
+    pintarPlataformas();
     pintar();
   };
+  $('#plataforma').onchange = (e) => { estado.plataforma = e.target.value; pintar(); };
   $('#buscar').oninput = (e) => { estado.texto = e.target.value; pintar(); };
-  $('#progreso').onchange = (e) => { estado.progreso = e.target.value; pintar(); };
+  $('#progreso').onchange = (e) => { estado.progreso = e.target.value; actualizarUrl(); pintar(); };
   $('#orden').onchange = (e) => { estado.orden = e.target.value; pintar(); };
 
   $('#modoEliminar').onclick = (e) => {

@@ -21,21 +21,26 @@
     $('#temporada').textContent = nombre;
     const todas = obras.flatMap((o) => o.temporadas.filter((t) => t.temporada_emision === nombre).map((t) => ({ o, t })));
     mostradas = todas.filter(({ t }) => visible(t));
-    const tarjeta = ({ o, t }) => `
-      <a class="tarjeta" draggable="true" data-obra="${esc(o.id)}" data-temporada="${esc(t.id)}" href="formulario.html?obra=${encodeURIComponent(o.id)}&temporada=${encodeURIComponent(t.id)}">
-        ${portada(t.portada, t.nombre || o.nombre)}${t.progreso === 'Completado' ? '<span class="visto" title="Completado">✓</span>' : ''}
-        <p>${esc(t.nombre || o.nombre)}</p></a>`;
+    // el selector queda fuera del enlace: así las flechas no abren el formulario ni arrastran la tarjeta
+    const tarjeta = ({ o, t }) => {
+      const titulo = t.nombre || o.nombre;
+      const total = API.totalEpisodios(t);
+      const ids = `data-obra="${esc(o.id)}" data-temporada="${esc(t.id)}"`;
+      return `<div class="tarjeta">
+        <a class="tarjeta-enlace" draggable="true" ${ids} href="formulario.html?obra=${encodeURIComponent(o.id)}&temporada=${encodeURIComponent(t.id)}">
+          ${portada(t.portada, titulo)}${t.progreso === 'Completado' ? '<span class="visto" title="Completado">✓</span>' : ''}
+          <p>${esc(titulo)}</p></a>
+        <div class="capitulos">
+          <input class="input vistos" type="number" min="0" step="1" ${total ? `max="${total}"` : ''} ${ids}
+            value="${Number(t.episodios_vistos) || 0}" aria-label="Capítulos vistos de ${esc(titulo)}">
+          <span>/ ${total || '?'}</span>
+        </div></div>`;
+    };
     $('#semana').innerHTML = DIAS.map((dia) => `
       <section class="dia ${indice === actual && dia === diaDeHoy() ? 'hoy' : ''}" data-dia="${dia}">
         <h2>${dia}</h2>${mostradas.filter(({ t }) => t.dia_emision === dia).map(tarjeta).join('')}
       </section>`).join('');
 
-    const notas = [];
-    const sinDia = mostradas.filter(({ t }) => !DIAS.includes(t.dia_emision));
-    if (sinDia.length) notas.push(`Sin día de emisión: ${sinDia.map(({ o, t }) => t.nombre || o.nombre).join(', ')}.`);
-    const ocultas = todas.length - mostradas.length;
-    if (ocultas) notas.push(`${ocultas} anime(s) de esta temporada no se muestran por su progreso.`);
-    $('#nota').textContent = notas.join(' ');
   }
 
   async function recargar() { obras = await API.obtenerObras({ tipo_obra: 'anime' }); pintar(); }
@@ -48,7 +53,7 @@
   let arrastrada = null;
   const quitarMarcas = () => semana.querySelectorAll('.soltar').forEach((d) => d.classList.remove('soltar'));
   semana.addEventListener('dragstart', (e) => {
-    const tarjeta = e.target.closest('.tarjeta');
+    const tarjeta = e.target.closest('.tarjeta-enlace');
     if (!tarjeta) return;
     arrastrada = { ...tarjeta.dataset };
     e.dataTransfer.effectAllowed = 'move';
@@ -76,6 +81,27 @@
       aviso(`Movido a ${dia}.`);
     } catch (err) { aviso(err.message, true); }
   });
+
+  /* ---- capítulos vistos: se guardan al momento ---- */
+  async function guardarVistos(campo, corregir) {
+    if (campo.value === '' && !corregir) return; // mientras se está escribiendo
+    const { obra, temporada } = campo.dataset;
+    const t = mostradas.find((x) => x.t.id === temporada)?.t;
+    if (!t) return;
+    const vistos = Math.max(0, Math.min(Math.floor(Number(campo.value) || 0), API.totalEpisodios(t) || Infinity));
+    if (corregir || Number(campo.value) !== vistos) campo.value = vistos;
+    if (vistos === (Number(t.episodios_vistos) || 0)) return;
+    t.episodios_vistos = vistos;
+    try { await API.guardarTemporada(obra, { id: temporada, episodios_vistos: vistos }); }
+    catch (err) { aviso(err.message, true); }
+  }
+  semana.addEventListener('input', (e) => { if (e.target.matches('.vistos')) guardarVistos(e.target, false); });
+  semana.addEventListener('change', (e) => { if (e.target.matches('.vistos')) guardarVistos(e.target, true); });
+  semana.addEventListener('click', (e) => { if (e.target.matches('.vistos')) { e.preventDefault(); e.stopPropagation(); } });
+
+  // si editas un formulario y vuelves con «atrás» o desde otra pestaña, se refresca
+  window.addEventListener('pageshow', (e) => { if (e.persisted) recargar(); });
+  window.addEventListener('storage', recargar);
 
   /* ---- exportar ---- */
   $('#exportarJpg').onclick = async (e) => {
@@ -117,13 +143,15 @@
         <datalist id="lista-animes">${ordenadas.map((o) => `<option value="${esc(o.nombre)}"></option>`).join('')}</datalist></div>
       <div class="field"><label for="t">Temporada, película u OVA (opcional)</label>
         <input class="input" id="t" name="entrada" placeholder="Ej.: T-2 o (Película 20 Nov)"></div>
-      <div class="field"><label for="o">Guardar dentro de la obra</label><select class="select" id="o" name="obra">
+      <div class="field"><label for="o">Guardar</label><select class="select" id="o" name="obra">
         <option value="">Obra nueva</option>${ordenadas.map((o) => `<option value="${esc(o.id)}">${esc(o.nombre)}</option>`).join('')}</select></div>
       <div class="field"><label for="img">Portada (opcional)</label><input class="input" id="img" name="portada" type="file" accept="image/*"></div>
       <div class="field"><label for="d">Día de emisión</label><select class="select" id="d" name="dia" required>
         ${DIAS.map((d) => `<option ${d === diaDeHoy() ? 'selected' : ''}>${d}</option>`).join('')}</select></div>
       <div class="field"><label for="p">Progreso</label><select class="select" id="p" name="progreso">
-        ${API.CONSTANTES.PROGRESOS.map((p) => `<option ${p === porDefecto ? 'selected' : ''}>${p}</option>`).join('')}</select></div>`, 'Añadir');
+        ${API.CONSTANTES.PROGRESOS.map((p) => `<option ${p === porDefecto ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
+      <div class="field"><label for="c">Capítulos totales</label>
+        <input class="input" id="c" name="capitulos" inputmode="numeric" pattern="\\s*(\\d+|\\?)?\\s*" title="Un número o ?" placeholder="?" autocomplete="off"></div>`, 'Añadir');
 
     // la obra se detecta sola mientras escribes, salvo que la elijas a mano
     let elegidaAMano = false;
@@ -132,9 +160,11 @@
 
     const f = await respuesta;
     if (!f) return;
-    const { nombre: n, entrada, obra: destino, portada: fichero, dia, progreso } = f.elements;
+    const { nombre: n, entrada, obra: destino, portada: fichero, dia, progreso, capitulos } = f.elements;
     const titulo = n.value.trim().replace(/\s+/g, ' ');
     if (!titulo) return;
+    const total = capitulos.value.trim();
+    if (!/^(\d+|\?)?$/.test(total)) return aviso('Capítulos totales: escribe un número o ?', true);
     let creada = null;
     try {
       const imagen = fichero.files[0] ? await API.subirPortada(fichero.files[0]) : '';
@@ -149,6 +179,9 @@
       await API.guardarTemporada(obra.id, {
         id: existente?.id, nombre: nombreEntrada, tipo: existente?.tipo || 'Anime',
         temporada_emision: nombre, dia_emision: dia.value, progreso: progreso.value,
+        // vacío = «?», sin borrar un total que ya tuviera la entrada
+        episodios: total || existente?.episodios || '?',
+        episodios_vistos: Number(existente?.episodios_vistos) || 0,
         ...(imagen ? { portada: imagen } : {}),
       });
       await recargar();

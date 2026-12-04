@@ -12,6 +12,7 @@
    Temporada { id, nombre, creador, estudio, genero, tipo, temporada,
                episodios, duracion, estado_emision,
                temporada_emision:'Otoño 2026', dia_emision:'Lunes', anio_publicacion,
+               episodios_vistos, fecha_inicio_emision:'AAAA-MM-DD' (solo anime),
                sinopsis, progreso, plataformas:[], atributos:{...0-100},
                personajes:[], openings:[], endings:[], momentos,
                portada, estrellas:0-5 }
@@ -80,13 +81,45 @@
 
   function leer() {
     const crudo = localStorage.getItem(CLAVE);
-    if (crudo !== null) return JSON.parse(crudo); // si está corrupto, falla: mejor que sobrescribirlo
-    const db = migrar({
-      animeIndex: leerJSON('animeIndex'), animes: leerJSON('animes'),
-      mangaIndex: leerJSON('mangaIndex'), mangas: leerJSON('mangas'),
-    });
-    escribir(db); // las claves antiguas NO se borran
+    let db;
+    if (crudo !== null) db = JSON.parse(crudo); // si está corrupto, falla: mejor que sobrescribirlo
+    else {
+      db = migrar({
+        animeIndex: leerJSON('animeIndex'), animes: leerJSON('animes'),
+        mangaIndex: leerJSON('mangaIndex'), mangas: leerJSON('mangas'),
+      });
+      escribir(db); // las claves antiguas NO se borran
+    }
+    // animes en «Viendo» sin fecha de estreno (datos anteriores): se les pone la de hoy
+    let cambiado = false;
+    db.obras.forEach((o) => o.temporadas.forEach((t) => { cambiado = fecharSiEmpieza(o, t) || cambiado; }));
+    if (cambiado) { try { escribir(db); } catch { /* se reintentará en el próximo guardado */ } }
     return db;
+  }
+
+  const hoyISO = (f = new Date()) => `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}-${String(f.getDate()).padStart(2, '0')}`;
+
+  function fecharSiEmpieza(obra, t) {
+    if (obra.tipo_obra !== 'anime' || t.progreso !== 'Viendo' || t.fecha_inicio_emision) return false;
+    t.fecha_inicio_emision = hoyISO();
+    return true;
+  }
+
+  /* Capítulo oficial que toca esta semana: 1 el día del estreno y +1 cada 7 días, sin pasar del total.
+     null si no hay fecha, aún no se ha estrenado o es una película. */
+  function capituloOficial(t, fecha = new Date()) {
+    const dia = (iso) => { const [a, m, d] = String(iso || '').split('-').map(Number); return Date.UTC(a, m - 1, d) / 864e5; };
+    const dias = dia(hoyISO(fecha)) - dia(t.fecha_inicio_emision);
+    if (t.tipo === 'Película' || !(dias >= 0)) return null;
+    const cap = Math.floor(dias / 7) + 1;
+    const total = totalEpisodios(t);
+    return total ? Math.min(cap, total) : cap;
+  }
+
+  /* Total de capítulos como número, o null si es «?» o texto libre */
+  function totalEpisodios(t) {
+    const txt = String(t.episodios ?? '').trim();
+    return /^\d+$/.test(txt) && Number(txt) > 0 ? Number(txt) : null;
   }
 
   function crearObra(nombre, tipo_obra, progreso_base) {
@@ -189,6 +222,10 @@
     if (!obra) throw new Error('La obra ya no existe.');
     const i = obra.temporadas.findIndex((t) => t.id === datos.id);
     const temp = i >= 0 ? Object.assign({}, obra.temporadas[i], datos) : temporadaVacia(Object.assign({}, datos, { id: nuevoId() }));
+    const antes = i >= 0 ? obra.temporadas[i].progreso : null;
+    fecharSiEmpieza(obra, temp);
+    if (temp.progreso !== 'Completado') delete temp.completado_en;
+    else if (antes !== 'Completado') temp.completado_en = new Date().toISOString();
     if (i >= 0) obra.temporadas[i] = temp; else obra.temporadas.push(temp);
     escribir(db);
     return copia(temp);
@@ -240,15 +277,70 @@
     } finally { URL.revokeObjectURL(url); }
   }
 
-  // GET /api/noticias   (datos SIMULADOS)
+  // GET /api/noticias   (datos SIMULADOS). Campos opcionales: imagen, url
   async function obtenerNoticias() {
     return [
-      { id: 1, etiqueta: 'Ejemplo', titulo: 'Se anuncia nueva temporada de una serie de fantasía', resumen: 'Titular simulado para probar el tablón.' },
-      { id: 2, etiqueta: 'Ejemplo', titulo: 'Una película de animación confirma fecha de estreno', resumen: 'Aquí irá un resumen corto de la noticia.' },
-      { id: 3, etiqueta: 'Ejemplo', titulo: 'Popular manga entra en su arco final', resumen: 'Más adelante llegará desde tu backend.' },
-      { id: 4, etiqueta: 'Ejemplo', titulo: 'Desvelado el reparto de voces de un nuevo anime', resumen: 'Texto de relleno.' },
-      { id: 5, etiqueta: 'Ejemplo', titulo: 'Lista la parrilla de la próxima temporada', resumen: 'Texto de relleno.' },
-    ];
+      'Se anuncia nueva temporada de una serie de fantasía',
+      'Una película de animación confirma fecha de estreno',
+      'Popular manga entra en su arco final',
+      'Desvelado el reparto de voces de un nuevo anime',
+      'Lista la parrilla de la próxima temporada',
+    ].map((titulo, i) => ({ id: i + 1, etiqueta: 'Ejemplo', titulo, resumen: '', imagen: '', url: '' }));
+  }
+
+  // GET /api/vitrinas   (máx. 10 por bloque; lo completado más reciente primero)
+  async function obtenerVitrinas() {
+    const todas = leer().obras.flatMap((o) => o.temporadas.map((t) => ({
+      obra_id: o.id, temporada_id: t.id, tipo_obra: o.tipo_obra, progreso: t.progreso,
+      titulo: t.nombre || o.nombre, portada: t.portada, completado_en: t.completado_en || '',
+    }))).reverse(); // sin fecha: lo añadido después, primero
+    const bloque = (tipo, progreso) => todas.filter((x) => x.tipo_obra === tipo && x.progreso === progreso);
+    const recientes = (tipo) => bloque(tipo, 'Completado').sort((a, b) => b.completado_en.localeCompare(a.completado_en)).slice(0, 10);
+    return {
+      anime_viendo: bloque('anime', 'Viendo').slice(0, 10), anime_completados: recientes('anime'),
+      manga_viendo: bloque('manga', 'Viendo').slice(0, 10), manga_completados: recientes('manga'),
+    };
+  }
+
+  /* ---- Jikan (MyAnimeList, API pública). Límite: 3 peticiones/s y 60/min ---- */
+  const cacheJikan = new Map();
+  const ESTACION_MAL = { winter: 'Invierno', spring: 'Primavera', summer: 'Verano', fall: 'Otoño' };
+
+  // GET https://api.jikan.moe/v4/{anime|manga}?q=...&limit=5   (o a través de tu backend)
+  async function buscarSugerencias(texto, tipo_obra, { signal } = {}) {
+    const ruta = tipo_obra === 'manga' ? 'manga' : 'anime';
+    const url = `https://api.jikan.moe/v4/${ruta}?q=${encodeURIComponent(texto)}&limit=5&sfw=true`;
+    if (cacheJikan.has(url)) return cacheJikan.get(url);
+    const r = await fetch(url, { signal });
+    if (!r.ok) throw new Error(`Jikan respondió ${r.status}`);
+    const lista = ((await r.json()).data || []).map((x) => {
+      const inicio = (ruta === 'anime' ? x.aired : x.published)?.from || '';
+      const anio = (ruta === 'anime' && x.year) || Number(inicio.slice(0, 4)) || '';
+      // películas y OVAs no traen temporada: se deduce del mes de estreno
+      const estacion = ESTACION_MAL[x.season] || (inicio ? CONSTANTES.ESTACIONES[Math.floor((Number(inicio.slice(5, 7)) - 1) / 3)] : '');
+      return {
+        titulo: x.title || '', tipo: x.type || '', anio, estacion: ruta === 'anime' ? estacion || '' : '',
+        episodios: (ruta === 'anime' ? x.episodes : x.chapters) || '',
+        // en manga Jikan no da la editorial, solo la revista de publicación
+        estudio: ((ruta === 'anime' ? x.studios : x.serializations) || []).map((s) => s.name).join(', '),
+        genero: (x.genres || []).map((g) => g.name).join(', '),
+        sinopsis: String(x.synopsis || '').replace(/\s*\[Written by MAL Rewrite\]\s*$/, ''),
+        miniatura: x.images?.jpg?.small_image_url || x.images?.jpg?.image_url || '',
+        portada: x.images?.jpg?.large_image_url || x.images?.jpg?.image_url || '',
+      };
+    });
+    cacheJikan.set(url, lista);
+    return lista;
+  }
+
+  /* Intenta copiar una portada externa para poder exportarla; si el servidor no deja, guarda el enlace.
+     Con backend, descárgala allí. */
+  async function importarPortada(url) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(6000) });
+      if (!r.ok) return url;
+      return await subirPortada(await r.blob());
+    } catch { return url; }
   }
 
   // GET /api/estadisticas
@@ -365,8 +457,8 @@
   }
 
   window.API = Object.freeze({
-    CONSTANTES, obtenerObras, obtenerObra, guardarObra, eliminarObra,
+    CONSTANTES, capituloOficial, totalEpisodios, obtenerObras, obtenerObra, guardarObra, eliminarObra,
     guardarTemporada, eliminarTemporada, moverTemporada, subirPortada, obtenerNoticias,
-    obtenerEstadisticas, consultarIA, exportarDatos, importarDatos, cargarEjemplos,
+    obtenerEstadisticas, obtenerVitrinas, buscarSugerencias, importarPortada, consultarIA, exportarDatos, importarDatos, cargarEjemplos,
   });
 })();
