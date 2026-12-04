@@ -45,10 +45,13 @@ def init_db():
                 tipo TEXT DEFAULT '',
                 temporada TEXT DEFAULT '',
                 episodios TEXT DEFAULT '',
+                episodios_vistos INTEGER DEFAULT 0,
                 duracion TEXT DEFAULT '',
                 estado_emision TEXT DEFAULT '',
                 temporada_emision TEXT DEFAULT '',
                 dia_emision TEXT DEFAULT '',
+                fecha_inicio_emision TEXT DEFAULT '',
+                anio_publicacion TEXT DEFAULT '',
                 sinopsis TEXT DEFAULT '',
                 progreso TEXT NOT NULL DEFAULT 'Pendiente',
                 plataformas TEXT DEFAULT '[]',
@@ -76,6 +79,8 @@ def _fila_a_temporada(row):
     d["personajes"] = json.loads(d["personajes"] or "[]")
     d["openings"] = json.loads(d["openings"] or "[]")
     d["endings"] = json.loads(d["endings"] or "[]")
+    d["episodios_vistos"] = int(d.get("episodios_vistos") or 0)
+    d["estrellas"] = float(d.get("estrellas") or 0)
     return d
 
 
@@ -157,42 +162,52 @@ def guardar_temporada(obra_id, datos):
             raise ValueError("La obra ya no existe.")
 
         temp_id = datos.get("id")
-        existe = temp_id and conn.execute("SELECT id FROM temporadas WHERE id = ?", (temp_id,)).fetchone()
+        previa = temp_id and conn.execute("SELECT * FROM temporadas WHERE id = ?", (temp_id,)).fetchone()
+
+        if previa:
+            actual = _fila_a_temporada(previa)
+            actual.update({k: v for k, v in datos.items() if v is not None})
+            d = actual
+        else:
+            d = datos
 
         campos = (
             obra_id,
-            datos.get("nombre", ""),
-            datos.get("creador", ""),
-            datos.get("estudio", ""),
-            datos.get("genero", ""),
-            datos.get("tipo", ""),
-            datos.get("temporada", ""),
-            str(datos.get("episodios", "")),
-            str(datos.get("duracion", "")),
-            datos.get("estado_emision", ""),
-            datos.get("temporada_emision", ""),
-            datos.get("dia_emision", ""),
-            datos.get("sinopsis", ""),
-            datos.get("progreso", "Pendiente"),
-            json.dumps(datos.get("plataformas", []), ensure_ascii=False),
-            json.dumps({**ATRIBUTOS_DEFECTO, **datos.get("atributos", {})}, ensure_ascii=False),
-            json.dumps(datos.get("personajes", []), ensure_ascii=False),
-            json.dumps(datos.get("openings", []), ensure_ascii=False),
-            json.dumps(datos.get("endings", []), ensure_ascii=False),
-            datos.get("momentos", ""),
-            datos.get("portada", ""),
-            float(datos.get("estrellas", 0) or 0),
+            d.get("nombre", ""),
+            d.get("creador", ""),
+            d.get("estudio", ""),
+            d.get("genero", ""),
+            d.get("tipo", ""),
+            d.get("temporada", ""),
+            str(d.get("episodios", "")),
+            int(d.get("episodios_vistos", 0) or 0),
+            str(d.get("duracion", "")),
+            d.get("estado_emision", ""),
+            d.get("temporada_emision", ""),
+            d.get("dia_emision", ""),
+            d.get("fecha_inicio_emision", ""),
+            str(d.get("anio_publicacion", "")),
+            d.get("sinopsis", ""),
+            d.get("progreso", "Pendiente"),
+            json.dumps(d.get("plataformas", []), ensure_ascii=False),
+            json.dumps({**ATRIBUTOS_DEFECTO, **d.get("atributos", {})}, ensure_ascii=False),
+            json.dumps(d.get("personajes", []), ensure_ascii=False),
+            json.dumps(d.get("openings", []), ensure_ascii=False),
+            json.dumps(d.get("endings", []), ensure_ascii=False),
+            d.get("momentos", ""),
+            d.get("portada", ""),
+            float(d.get("estrellas", 0) or 0),
         )
 
-        if existe:
+        if previa:
             conn.execute(
                 """
                 UPDATE temporadas SET
                     obra_id=?, nombre=?, creador=?, estudio=?, genero=?, tipo=?,
-                    temporada=?, episodios=?, duracion=?, estado_emision=?,
-                    temporada_emision=?, dia_emision=?, sinopsis=?, progreso=?,
-                    plataformas=?, atributos=?, personajes=?, openings=?, endings=?,
-                    momentos=?, portada=?, estrellas=?
+                    temporada=?, episodios=?, episodios_vistos=?, duracion=?, estado_emision=?,
+                    temporada_emision=?, dia_emision=?, fecha_inicio_emision=?, anio_publicacion=?,
+                    sinopsis=?, progreso=?, plataformas=?, atributos=?, personajes=?, openings=?,
+                    endings=?, momentos=?, portada=?, estrellas=?
                 WHERE id=?
                 """,
                 (*campos, temp_id),
@@ -203,11 +218,11 @@ def guardar_temporada(obra_id, datos):
                 """
                 INSERT INTO temporadas (
                     id, obra_id, nombre, creador, estudio, genero, tipo,
-                    temporada, episodios, duracion, estado_emision,
-                    temporada_emision, dia_emision, sinopsis, progreso,
-                    plataformas, atributos, personajes, openings, endings,
-                    momentos, portada, estrellas
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    temporada, episodios, episodios_vistos, duracion, estado_emision,
+                    temporada_emision, dia_emision, fecha_inicio_emision, anio_publicacion,
+                    sinopsis, progreso, plataformas, atributos, personajes, openings,
+                    endings, momentos, portada, estrellas
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (temp_id, *campos),
             )
@@ -219,6 +234,24 @@ def guardar_temporada(obra_id, datos):
 def eliminar_temporada(temporada_id):
     with get_connection() as conn:
         conn.execute("DELETE FROM temporadas WHERE id = ?", (temporada_id,))
+
+
+def mover_temporada(origen_id, temporada_id, destino_id):
+    with get_connection() as conn:
+        origen = conn.execute("SELECT * FROM obras WHERE id = ?", (origen_id,)).fetchone()
+        destino = conn.execute("SELECT * FROM obras WHERE id = ?", (destino_id,)).fetchone()
+        temp = conn.execute(
+            "SELECT * FROM temporadas WHERE id = ? AND obra_id = ?", (temporada_id, origen_id)
+        ).fetchone()
+        if not origen or not destino or not temp:
+            raise ValueError("No se pudo mover: la obra o el formulario no existen.")
+        if origen["tipo_obra"] != destino["tipo_obra"]:
+            raise ValueError("Solo se puede mover entre obras del mismo tipo.")
+        nombre_final = temp["nombre"] or origen["nombre"]
+        conn.execute(
+            "UPDATE temporadas SET obra_id = ?, nombre = ? WHERE id = ?",
+            (destino_id, nombre_final, temporada_id),
+        )
 
 
 def importar_json(data):
@@ -240,8 +273,3 @@ def importar_json(data):
         )
         for t in o.get("temporadas", []):
             guardar_temporada(obra_guardada["id"], t)
-
-
-if __name__ == "__main__":
-    init_db()
-    print(f"Base de datos creada correctamente en: {DB_PATH}")

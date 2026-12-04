@@ -2,8 +2,8 @@
   const { $, esc, portada, temporadaActual, indiceTemporada, temporadaDesdeIndice, diaDeHoy, aviso, dialogo } = UI;
   const { DIAS } = API.CONSTANTES;
 
-  /* Según tu boceto, lo que pasa de «Viendo» a «Completado» se queda en el calendario.
-     Pon false si en la temporada actual quieres ver solo «Viendo». */
+  /* «Viendo» y «Pendiente» salen en cualquier temporada; «Completado», en las pasadas y en la actual.
+     Pon false si en la temporada actual no quieres ver los completados. */
   const COMPLETADOS_EN_TEMPORADA_ACTUAL = true;
 
   const actual = indiceTemporada(temporadaActual());
@@ -12,8 +12,9 @@
   let mostradas = [];
 
   const visible = (t) => {
-    if (indice < actual) return t.progreso === 'Completado';
-    return t.progreso === 'Viendo' || (COMPLETADOS_EN_TEMPORADA_ACTUAL && indice === actual && t.progreso === 'Completado');
+    if (t.progreso === 'Viendo' || t.progreso === 'Pendiente') return true;
+    if (t.progreso !== 'Completado') return false;
+    return indice < actual || (indice === actual && COMPLETADOS_EN_TEMPORADA_ACTUAL);
   };
 
   function pintar() {

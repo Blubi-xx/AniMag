@@ -2,7 +2,7 @@
   const { $, esc, etiquetaProgreso, portada } = UI;
   const { PROGRESOS } = API.CONSTANTES;
   const COLORES = { Viendo: '#4ade80', Completado: '#60a5fa', Pendiente: '#cbd5e1', 'En pausa': '#facc15', Dropeado: '#f87171' };
-  const s = await API.obtenerEstadisticas();
+  const [s, completados] = await Promise.all([API.obtenerEstadisticas(), API.obtenerTitulosCompletados()]);
 
   const suma = (tipo) => PROGRESOS.reduce((n, p) => n + s[tipo][p], 0);
   $('#cifras').innerHTML = [['anime', 'Animes'], ['manga', 'Mangas']].map(([tipo, titulo]) => `
@@ -11,6 +11,7 @@
       <div class="cifras">${PROGRESOS.map((p) => `
         <a class="cifra" style="color:${COLORES[p]}" href="biblioteca.html?tipo=${tipo}&progreso=${encodeURIComponent(p)}">${etiquetaProgreso(p, tipo)}<strong>${s[tipo][p]}</strong></a>`).join('')}
       </div>
+      <p class="completados">Títulos completados: <strong>${completados[tipo]}</strong></p>
     </section>`).join('');
 
   /* Si el CDN de Chart.js no carga (sin internet), se dibujan barras con CSS */

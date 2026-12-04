@@ -21,8 +21,6 @@
 (function () {
   'use strict';
 
-  const CLAVE = 'animag_db_v1';
-
   const CONSTANTES = Object.freeze({
     PROGRESOS: ['Viendo', 'Pendiente', 'Completado', 'En pausa', 'Dropeado'],
     TIPOS: {
@@ -37,428 +35,397 @@
     PLATAFORMAS: ['Anime id', 'Netflix', 'Prime Video', 'AnimeFLV', 'AnimeFlash', 'AnimeFenix', 'AnimeMew', 'JKAnime', 'MonosChinos'],
   });
 
-  /* Lista inicial heredada de tu index.html (solo se usa si no había índice guardado) */
-  const INDICE_INICIAL = [
-    'Naruto','Nanatsu no Taizai','Neon Genesis Evangelion','Wonder Egg Priority','Tokyo revengers',
-    'Kimetsu no yaiba','Ousama ranking','Mushoku Tensei','Hanako kun','Jujutsu kaisen',
-    'Dr.stone','No game no life','Sword art online','Konosuba','Fire force',
-    'Shingeky no kioyin','Nagatoro','Kobayashi-san Chi no Maid Dragon','Boku no Hero Academia','Sk8',
-    'Yakusoku no Neverland','Haikyuu','Dailyng in the franxx','Black clover','Blend s',
-    'Himouto! Umaru-chan','Koe no Katachi','Gakou gurashi','Assasination classrom','Hunter x hunter (1999)',
-    'Isekai quartet','Noragami','Made in abyss','Shigatsu wa Kimi no Uso','Hello world',
-    'Her blue sky','Jose, los tigres i los peces','Kotaro vive solo','Saga of Tanya the Evil','Anohana',
-    'Amor de Gata','Mi vecino Totoro','El viaje de Chijiro','Tatoeba Last Dungeon','Vanitas no carte',
-    'Bishounen tentedai','Hoshiai no Sora','Hogar a la deriva','One piece','Yofukashi no Uta',
-    'Isekai Yakkyoku','Komi-san wa, Comyushou desu','Re:zero','Spy x Family','Castillo ambulante',
-    'Penguin Highway','Pupa','Fairy Tail','Burbuja','Edens Zero',
-    'Ponyo','Buddy Daddies','Soul Eater','Tensei Shitara Slime Datta Ken',
-    'Oshi No Ko','Owari no Seraph','Bungou Stray Dogs','Promare','Haru en el Reino de los Gatos',
-    'Bocchi the Rock','Dark Gathering','Zom 100: Zombie ni Naru made ni Shitai 100 no Koto','Mashle','Magi to Dali',
-    'Fullmetal Alchemist: Brotherhood','Arifureta Shokugyou de Sekai Saikyou','Kusuriya no Hitorigoto','Tengoku Daimakyou','Saijaku Tamer wa Gomi Hiroi no Tabi wo Hajimemashita',
-    'Isekai de Mofumofu Nadenade suru Tame ni Ganbattemasu','Sengoku Youko','Black Bullet','Tomodachi Game','Tensei Shitara Dainana Ouji Datta Node, Kimama ni Majutsu wo Kiwamemasu',
-    'Boku Dake ga Inai Machi','Tokidoki Bosotto Russia-go de Dereru Tonari no Alya-san','Giji Harem','The Elusive Samurai','The Eminence in Shadow',
-    'Akame ga Kill','Makeine','Plastic Memories','Tsukimichi','Bokuyaba',
-    'Tsuma, Shougakusei ni Naru','Horimiya','Seishun Buta Yarou wa Bunny Girl Senpai no Yume wo Minai','Kanojo, Okarishimasu','Kawaii dake ja Nai Shikimori-san',
-    'Dandadan','Munou na Nana','Kimisen','Zero no Tsukaima','Spice and Wolf','Another','Chuunibyou demo Koi ga Shitai!',
-    'Inu x Boku SS','Shangri-la Frontier','Kamisama hajimeashita','Gimai Seikatsu','Trinity Seven',
-    'Danjo no Yuujou wa Seiritsu suru? (Iya, Shinai!!)','Loop 7-kaime no Akuyaku Reijou wa','Yubisaki to Renren','Takopii no Genzai',
-  ];
-
-  /* ---------------- utilidades internas ---------------- */
-  const nuevoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  const copia = (x) => JSON.parse(JSON.stringify(x));
-  const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
-
-  function leerJSON(clave) {
-    try { return JSON.parse(localStorage.getItem(clave) || 'null'); }
-    catch { return null; }
-  }
-
-  function escribir(db) {
-    try { localStorage.setItem(CLAVE, JSON.stringify(db)); }
-    catch { throw new Error('No se pudo guardar: el almacenamiento del navegador está lleno o bloqueado. Prueba con portadas más ligeras.'); }
-  }
-
-  function leer() {
-    const crudo = localStorage.getItem(CLAVE);
-    let db;
-    if (crudo !== null) db = JSON.parse(crudo); // si está corrupto, falla: mejor que sobrescribirlo
-    else {
-      db = migrar({
-        animeIndex: leerJSON('animeIndex'), animes: leerJSON('animes'),
-        mangaIndex: leerJSON('mangaIndex'), mangas: leerJSON('mangas'),
-      });
-      escribir(db); // las claves antiguas NO se borran
+  async function req(url, opciones = {}) {
+    const res = await fetch(url, {
+      headers: { 'Content-Type': 'application/json', ...(opciones.headers || {}) },
+      ...opciones,
+    });
+    if (!res.ok) {
+      let msg = `Error ${res.status}`;
+      try {
+        const err = await res.json();
+        if (err.detail) msg = err.detail;
+      } catch {}
+      throw new Error(msg);
     }
-    // animes en «Viendo» sin fecha de estreno (datos anteriores): se les pone la de hoy
-    let cambiado = false;
-    db.obras.forEach((o) => o.temporadas.forEach((t) => { cambiado = fecharSiEmpieza(o, t) || cambiado; }));
-    if (cambiado) { try { escribir(db); } catch { /* se reintentará en el próximo guardado */ } }
-    return db;
+    return res.json();
   }
 
-  const hoyISO = (f = new Date()) => `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}-${String(f.getDate()).padStart(2, '0')}`;
-
-  function fecharSiEmpieza(obra, t) {
-    if (obra.tipo_obra !== 'anime' || t.progreso !== 'Viendo' || t.fecha_inicio_emision) return false;
-    t.fecha_inicio_emision = hoyISO();
-    return true;
-  }
-
-  /* Capítulo oficial que toca esta semana: 1 el día del estreno y +1 cada 7 días, sin pasar del total.
-     null si no hay fecha, aún no se ha estrenado o es una película. */
-  function capituloOficial(t, fecha = new Date()) {
-    const dia = (iso) => { const [a, m, d] = String(iso || '').split('-').map(Number); return Date.UTC(a, m - 1, d) / 864e5; };
-    const dias = dia(hoyISO(fecha)) - dia(t.fecha_inicio_emision);
-    if (t.tipo === 'Película' || !(dias >= 0)) return null;
-    const cap = Math.floor(dias / 7) + 1;
-    const total = totalEpisodios(t);
-    return total ? Math.min(cap, total) : cap;
-  }
-
-  /* Total de capítulos como número, o null si es «?» o texto libre */
-  function totalEpisodios(t) {
-    const txt = String(t.episodios ?? '').trim();
-    return /^\d+$/.test(txt) && Number(txt) > 0 ? Number(txt) : null;
-  }
-
-  function crearObra(nombre, tipo_obra, progreso_base) {
-    return { id: nuevoId(), tipo_obra, nombre, progreso_base, creado_en: new Date().toISOString(), temporadas: [] };
-  }
-
-  function temporadaVacia(datos) {
-    return Object.assign({
-      id: nuevoId(), nombre: '', creador: '', estudio: '', genero: '', tipo: '', temporada: '',
-      episodios: '', duracion: '', estado_emision: '', temporada_emision: '', dia_emision: '',
-      sinopsis: '', anio_publicacion: '', progreso: 'Pendiente', plataformas: [],
-      atributos: Object.fromEntries(CONSTANTES.ATRIBUTOS.map((a) => [a, 0])),
-      personajes: [], openings: [], endings: [], momentos: '', portada: '', estrellas: 0,
-    }, datos);
-  }
-
-  /* ---------------- migración desde la versión anterior ---------------- */
-  function migrar({ animeIndex, animes, mangaIndex, mangas }) {
-    const db = { version: 1, obras: [] };
-    const buscar = (nombre, tipo) => db.obras.find((o) => o.tipo_obra === tipo && norm(o.nombre) === norm(nombre));
-    const asegurar = (nombre, tipo) => {
-      let o = buscar(nombre, tipo);
-      if (!o) { o = crearObra(nombre, tipo, 'Completado'); db.obras.push(o); } // venían de "vistos / leídos"
-      return o;
-    };
-
-    (Array.isArray(animeIndex) ? animeIndex : INDICE_INICIAL).forEach((n) => n && asegurar(n, 'anime'));
-    (Array.isArray(mangaIndex) ? mangaIndex : []).forEach((n) => n && asegurar(n, 'manga'));
-
-    (Array.isArray(animes) ? animes : []).forEach((f) => {
-      if (!f || typeof f !== 'object') return;
-      const nombre = f.name || 'Sin título';
-      const atributos = Object.fromEntries(CONSTANTES.ATRIBUTOS.map((a) => {
-        const previo = (f.attributes || []).find((x) => x.name === a);
-        return [a, previo ? Math.min(100, (Number(previo.value) || 0) * 20) : 0];
-      }));
-      asegurar(nombre, 'anime').temporadas.push(temporadaVacia({
-        nombre, creador: f.creator || '', estudio: f.genre || '', genero: f.animeGenre || '',
-        tipo: Array.isArray(f.type) ? f.type[0] || '' : f.type || '',
-        temporada: f.season || '', episodios: f.episodes || '', duracion: f.duration || '',
-        estado_emision: f.status === 'Pendiente' ? '' : f.status || '',
-        progreso: f.status === 'Pendiente' ? 'Pendiente' : 'Completado',
-        sinopsis: f.synopsis || '', plataformas: f.platforms || [], atributos,
-        personajes: f.characters || [], openings: f.openings || [], endings: f.endings || [],
-        momentos: f.moments || '', portada: f.image || '', estrellas: Number(f.estrellas) || 0,
-      }));
-    });
-
-    (Array.isArray(mangas) ? mangas : []).forEach((m) => {
-      if (!m || typeof m !== 'object') return; // por si solo hubiera nombres
-      const nombre = m.nombre || 'Sin título';
-      asegurar(nombre, 'manga').temporadas.push(temporadaVacia({
-        nombre, creador: m.autor || '', tipo: 'Manga', episodios: m.capitulos || '', duracion: m.tomos || '',
-        estado_emision: m.estado === 'En publicación' ? 'En emisión' : m.estado || '',
-        progreso: 'Completado', sinopsis: m.sinopsis || '', portada: m.imagen || '', estrellas: Number(m.rating) || 0,
-      }));
-    });
-    return db;
-  }
-
-  /* =====================  API PÚBLICA  ===================== */
-
-  // GET /api/obras?tipo_obra=anime
   async function obtenerObras({ tipo_obra } = {}) {
-    const { obras } = leer();
-    return copia(tipo_obra ? obras.filter((o) => o.tipo_obra === tipo_obra) : obras);
+    const q = tipo_obra ? `?tipo_obra=${encodeURIComponent(tipo_obra)}` : '';
+    return req(`/api/obras${q}`);
   }
 
-  // GET /api/obras/{id}
   async function obtenerObra(id) {
-    const o = leer().obras.find((x) => x.id === id);
-    return o ? copia(o) : null;
-  }
-
-  // POST /api/obras   |   PUT /api/obras/{id}
-  async function guardarObra(obra) {
-    const db = leer();
-    const nombre = String(obra.nombre || '').trim();
-    if (!nombre) throw new Error('La obra necesita un nombre.');
-    const repetida = db.obras.find((o) => o.id !== obra.id && o.tipo_obra === obra.tipo_obra && norm(o.nombre) === norm(nombre));
-    if (repetida) throw new Error(`«${nombre}» ya está en tu biblioteca.`);
-    let destino = db.obras.find((o) => o.id === obra.id);
-    if (destino) destino.nombre = nombre;
-    else { destino = crearObra(nombre, obra.tipo_obra || 'anime', obra.progreso_base || 'Pendiente'); db.obras.push(destino); }
-    escribir(db);
-    return copia(destino);
-  }
-
-  // DELETE /api/obras/{id}
-  async function eliminarObra(id) {
-    const db = leer();
-    db.obras = db.obras.filter((o) => o.id !== id);
-    escribir(db);
-  }
-
-  // POST /api/obras/{obraId}/temporadas   |   PUT /api/temporadas/{id}
-  async function guardarTemporada(obraId, datos) {
-    const db = leer();
-    const obra = db.obras.find((o) => o.id === obraId);
-    if (!obra) throw new Error('La obra ya no existe.');
-    const i = obra.temporadas.findIndex((t) => t.id === datos.id);
-    const temp = i >= 0 ? Object.assign({}, obra.temporadas[i], datos) : temporadaVacia(Object.assign({}, datos, { id: nuevoId() }));
-    const antes = i >= 0 ? obra.temporadas[i].progreso : null;
-    fecharSiEmpieza(obra, temp);
-    if (temp.progreso !== 'Completado') delete temp.completado_en;
-    else if (antes !== 'Completado') temp.completado_en = new Date().toISOString();
-    if (i >= 0) obra.temporadas[i] = temp; else obra.temporadas.push(temp);
-    escribir(db);
-    return copia(temp);
-  }
-
-  // DELETE /api/temporadas/{id}
-  async function eliminarTemporada(obraId, temporadaId) {
-    const db = leer();
-    const obra = db.obras.find((o) => o.id === obraId);
-    if (!obra) return;
-    obra.temporadas = obra.temporadas.filter((t) => t.id !== temporadaId);
-    escribir(db);
-  }
-
-  // PUT /api/temporadas/{id}/obra   body: { obra_id: destinoId }
-  async function moverTemporada(origenId, temporadaId, destinoId) {
-    const db = leer();
-    const origen = db.obras.find((o) => o.id === origenId);
-    const destino = db.obras.find((o) => o.id === destinoId);
-    const i = origen ? origen.temporadas.findIndex((t) => t.id === temporadaId) : -1;
-    if (i < 0 || !destino) throw new Error('No se pudo mover: la obra o el formulario ya no existen.');
-    if (origen.tipo_obra !== destino.tipo_obra) throw new Error('Solo se puede mover entre obras del mismo tipo.');
-    if (origen !== destino) {
-      const [temp] = origen.temporadas.splice(i, 1);
-      temp.nombre = temp.nombre || origen.nombre;
-      destino.temporadas.push(temp);
-      escribir(db);
+    try {
+      return await req(`/api/obras/${encodeURIComponent(id)}`);
+    } catch {
+      return null;
     }
   }
 
-  // POST /api/portadas  (multipart; en FastAPI necesita python-multipart)
-  // Backend: const fd = new FormData(); fd.append('archivo', file);
-  //          return (await (await fetch('/api/portadas',{method:'POST',body:fd})).json()).url;
+  async function guardarObra(obra) {
+    return req('/api/obras', { method: 'POST', body: JSON.stringify(obra) });
+  }
+
+  async function eliminarObra(id) {
+    await req(`/api/obras/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async function guardarTemporada(obraId, datos) {
+    return req(`/api/obras/${encodeURIComponent(obraId)}/temporadas`, {
+      method: 'POST',
+      body: JSON.stringify(datos),
+    });
+  }
+
+  async function eliminarTemporada(_obraId, temporadaId) {
+    await req(`/api/temporadas/${encodeURIComponent(temporadaId)}`, { method: 'DELETE' });
+  }
+
+  async function moverTemporada(origenId, temporadaId, destinoId) {
+    await req(`/api/temporadas/${encodeURIComponent(temporadaId)}/obra`, {
+      method: 'PUT',
+      body: JSON.stringify({ origen_id: origenId, destino_id: destinoId }),
+    });
+  }
+
   async function subirPortada(file) {
-    const url = URL.createObjectURL(file);
-    try {
-      const img = await new Promise((ok, mal) => {
-        const i = new Image();
-        i.onload = () => ok(i);
-        i.onerror = () => mal(new Error('No se pudo leer la imagen.'));
-        i.src = url;
-      });
-      const escala = Math.min(1, 440 / img.width, 640 / img.height); // reducida para no llenar localStorage
-      const c = document.createElement('canvas');
-      c.width = Math.round(img.width * escala);
-      c.height = Math.round(img.height * escala);
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      return c.toDataURL('image/jpeg', 0.82);
-    } finally { URL.revokeObjectURL(url); }
+    const fd = new FormData();
+    fd.append('archivo', file);
+    const res = await fetch('/api/portadas', { method: 'POST', body: fd });
+    if (!res.ok) throw new Error('No se pudo subir la imagen al servidor.');
+    const data = await res.json();
+    return data.url;
   }
 
-  // GET /api/noticias   (datos SIMULADOS). Campos opcionales: imagen, url
-  async function obtenerNoticias() {
-    return [
-      'Se anuncia nueva temporada de una serie de fantasía',
-      'Una película de animación confirma fecha de estreno',
-      'Popular manga entra en su arco final',
-      'Desvelado el reparto de voces de un nuevo anime',
-      'Lista la parrilla de la próxima temporada',
-    ].map((titulo, i) => ({ id: i + 1, etiqueta: 'Ejemplo', titulo, resumen: '', imagen: '', url: '' }));
-  }
-
-  // GET /api/vitrinas   (máx. 10 por bloque; lo completado más reciente primero)
+  /* ---- Stats calculadas a partir de las obras ---- */
+  // máx. 10 por vitrina; en completados, lo más reciente primero
   async function obtenerVitrinas() {
-    const todas = leer().obras.flatMap((o) => o.temporadas.map((t) => ({
+    const todas = (await obtenerObras()).flatMap((o) => (o.temporadas || []).map((t) => ({
       obra_id: o.id, temporada_id: t.id, tipo_obra: o.tipo_obra, progreso: t.progreso,
-      titulo: t.nombre || o.nombre, portada: t.portada, completado_en: t.completado_en || '',
-    }))).reverse(); // sin fecha: lo añadido después, primero
+      titulo: t.nombre || o.nombre, portada: t.portada,
+      fecha: String(t.completado_en || t.creado_en || o.creado_en || ''),
+      futura: (comienzoTemporada(t.temporada_emision) ?? 0) > Date.now(),
+    })));
     const bloque = (tipo, progreso) => todas.filter((x) => x.tipo_obra === tipo && x.progreso === progreso);
-    const recientes = (tipo) => bloque(tipo, 'Completado').sort((a, b) => b.completado_en.localeCompare(a.completado_en)).slice(0, 10);
+    const recientes = (tipo) => bloque(tipo, 'Completado').sort((a, b) => b.fecha.localeCompare(a.fecha)).slice(0, 10);
     return {
-      anime_viendo: bloque('anime', 'Viendo').slice(0, 10), anime_completados: recientes('anime'),
+      anime_viendo: bloque('anime', 'Viendo').filter((x) => !x.futura).slice(0, 10), anime_completados: recientes('anime'),
       manga_viendo: bloque('manga', 'Viendo').slice(0, 10), manga_completados: recientes('manga'),
     };
   }
 
-  /* ---- Jikan (MyAnimeList, API pública). Límite: 3 peticiones/s y 60/min ---- */
-  const cacheJikan = new Map();
-  const ESTACION_MAL = { winter: 'Invierno', spring: 'Primavera', summer: 'Verano', fall: 'Otoño' };
-
-  // GET https://api.jikan.moe/v4/{anime|manga}?q=...&limit=5   (o a través de tu backend)
-  async function buscarSugerencias(texto, tipo_obra, { signal } = {}) {
-    const ruta = tipo_obra === 'manga' ? 'manga' : 'anime';
-    const url = `https://api.jikan.moe/v4/${ruta}?q=${encodeURIComponent(texto)}&limit=5&sfw=true`;
-    if (cacheJikan.has(url)) return cacheJikan.get(url);
-    const r = await fetch(url, { signal });
-    if (!r.ok) throw new Error(`Jikan respondió ${r.status}`);
-    const lista = ((await r.json()).data || []).map((x) => {
-      const inicio = (ruta === 'anime' ? x.aired : x.published)?.from || '';
-      const anio = (ruta === 'anime' && x.year) || Number(inicio.slice(0, 4)) || '';
-      // películas y OVAs no traen temporada: se deduce del mes de estreno
-      const estacion = ESTACION_MAL[x.season] || (inicio ? CONSTANTES.ESTACIONES[Math.floor((Number(inicio.slice(5, 7)) - 1) / 3)] : '');
-      return {
-        titulo: x.title || '', tipo: x.type || '', anio, estacion: ruta === 'anime' ? estacion || '' : '',
-        episodios: (ruta === 'anime' ? x.episodes : x.chapters) || '',
-        // en manga Jikan no da la editorial, solo la revista de publicación
-        estudio: ((ruta === 'anime' ? x.studios : x.serializations) || []).map((s) => s.name).join(', '),
-        genero: (x.genres || []).map((g) => g.name).join(', '),
-        sinopsis: String(x.synopsis || '').replace(/\s*\[Written by MAL Rewrite\]\s*$/, ''),
-        miniatura: x.images?.jpg?.small_image_url || x.images?.jpg?.image_url || '',
-        portada: x.images?.jpg?.large_image_url || x.images?.jpg?.image_url || '',
-      };
+  // cuenta obras (no formularios): con alguno completado, o sin formularios y completadas
+  async function obtenerTitulosCompletados() {
+    const total = { anime: 0, manga: 0 };
+    (await obtenerObras()).forEach((o) => {
+      const ts = o.temporadas || [];
+      const completada = ts.length
+        ? ts.some((t) => t.progreso === 'Completado')
+        : o.progreso_base === 'Completado';
+      if (completada) total[o.tipo_obra]++;
     });
-    cacheJikan.set(url, lista);
-    return lista;
+    return total;
   }
 
-  /* Intenta copiar una portada externa para poder exportarla; si el servidor no deja, guarda el enlace.
-     Con backend, descárgala allí. */
-  async function importarPortada(url) {
-    try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(6000) });
-      if (!r.ok) return url;
-      return await subirPortada(await r.blob());
-    } catch { return url; }
+  async function obtenerNoticias() {
+    return req('/api/noticias');
   }
 
-  // GET /api/estadisticas
   async function obtenerEstadisticas() {
-    const { obras } = leer();
-    const vacio = () => Object.fromEntries(CONSTANTES.PROGRESOS.map((p) => [p, 0]));
-    const res = { anime: vacio(), manga: vacio(), sin_formulario: 0, obras: { anime: 0, manga: 0 } };
-    obras.forEach((o) => {
-      res.obras[o.tipo_obra]++;
-      if (!o.temporadas.length) { res.sin_formulario++; res[o.tipo_obra][o.progreso_base]++; return; }
-      o.temporadas.forEach((t) => { res[o.tipo_obra][t.progreso]++; });
-    });
-    return res;
+    return req('/api/estadisticas');
   }
-
-  // POST /api/ia   body: { mensaje, buscar_en:'pendientes'|'nuevos', formato:'ambos'|'anime'|'manga' }
-  // Respuesta: { texto, tarjetas:[{ titulo, tipo_obra, detalle, portada, obra_id? }] }
-  // Esto es un SIMULADOR por palabras clave; la IA real (Gemini) irá en el backend,
-  // nunca pongas la clave de la API en el frontend.
-  const CATALOGO = [
-    ['Frieren: Beyond Journey’s End', 'anime', 'Fantasía · Aventura', 'Emocionante Triste'],
-    ['Steins;Gate', 'anime', 'Ciencia ficción · Suspense', 'Emocionante Triste'],
-    ['Mob Psycho 100', 'anime', 'Acción · Comedia', 'Divertido Emocionante'],
-    ['Violet Evergarden', 'anime', 'Drama', 'Triste Romántico'],
-    ['Odd Taxi', 'anime', 'Misterio', 'Emocionante'],
-    ['Monster', 'manga', 'Suspense · Naoki Urasawa', 'Emocionante Frustrante'],
-    ['Vagabond', 'manga', 'Histórico · Takehiko Inoue', 'Emocionante'],
-    ['Yotsuba&!', 'manga', 'Comedia cotidiana', 'Divertido'],
-    ['Oyasumi Punpun', 'manga', 'Drama psicológico', 'Triste Frustrante'],
-    ['A Sign of Affection', 'manga', 'Romance', 'Romántico'],
-  ];
-  const CLAVES = {
-    Romántico: ['romant', 'romance', 'amor'], Divertido: ['divert', 'comedia', 'risa', 'gracios'],
-    Triste: ['triste', 'llorar', 'drama'], Emocionante: ['emocion', 'accion', 'aventura', 'pelea', 'suspense', 'misterio'],
-    Frustrante: ['frustr'],
-  };
 
   async function consultarIA({ mensaje, buscar_en = 'pendientes', formato = 'ambos' }) {
-    await new Promise((r) => setTimeout(r, 450));
-    const texto = norm(mensaje);
-    const animos = Object.keys(CLAVES).filter((a) => CLAVES[a].some((k) => texto.includes(k)));
-    const { obras } = leer();
-    let candidatas;
-
-    if (buscar_en === 'pendientes') {
-      candidatas = [];
-      obras.forEach((o) => {
-        const pendientes = o.temporadas.filter((t) => t.progreso === 'Pendiente');
-        if (!pendientes.length && !(o.temporadas.length === 0 && o.progreso_base === 'Pendiente')) return;
-        const t = pendientes[0];
-        candidatas.push({
-          titulo: t?.nombre || o.nombre, tipo_obra: o.tipo_obra, portada: t?.portada || '', obra_id: o.id,
-          detalle: [t?.tipo, t?.genero].filter(Boolean).join(' · ') || 'Sin formulario todavía',
-          etiquetas: norm(`${t?.genero || ''} ${Object.keys(t?.atributos || {}).filter((a) => t.atributos[a] >= 50).join(' ')}`),
-        });
-      });
-    } else {
-      const tengo = new Set(obras.map((o) => norm(o.nombre)));
-      candidatas = CATALOGO.filter(([n]) => !tengo.has(norm(n)))
-        .map(([titulo, tipo_obra, detalle, tags]) => ({ titulo, tipo_obra, detalle, portada: '', etiquetas: norm(`${detalle} ${tags}`) }));
-    }
-
-    if (formato !== 'ambos') candidatas = candidatas.filter((c) => c.tipo_obra === formato);
-    let filtradas = candidatas;
-    if (animos.length) {
-      filtradas = candidatas.filter((c) => animos.some((a) => c.etiquetas.includes(norm(a)) || CLAVES[a].some((k) => c.etiquetas.includes(k))));
-    }
-    const sinCoincidencia = animos.length > 0 && !filtradas.length;
-    if (sinCoincidencia) filtradas = candidatas;
-    const tarjetas = filtradas.sort(() => Math.random() - 0.5).slice(0, 3).map(({ etiquetas, ...c }) => c);
-
-    let respuesta;
-    if (!tarjetas.length) respuesta = buscar_en === 'pendientes' ? 'No tienes pendientes con ese formato. Prueba con «Nuevos».' : 'No me quedan obras nuevas de ejemplo con ese formato.';
-    else if (sinCoincidencia) respuesta = 'No he encontrado nada con ese tono, pero quizá te interese:';
-    else respuesta = buscar_en === 'pendientes' ? 'De tus pendientes, te propongo:' : 'Algunas obras que no tienes en tu biblioteca:';
-    return { texto: respuesta, tarjetas };
-  }
-
-  // GET /api/exportar
-  async function exportarDatos() { return copia(leer()); }
-
-  // POST /api/importar   (REEMPLAZA todo)
-  // Acepta copias nuevas y el calificador_animes.json antiguo ({indice, fichas}).
-  async function importarDatos(data) {
-    let db;
-    if (data && data.version === 1 && Array.isArray(data.obras) &&
-        data.obras.every((o) => o && o.id && o.nombre && ['anime', 'manga'].includes(o.tipo_obra) && Array.isArray(o.temporadas))) {
-      db = data;
-    } else if (data && Array.isArray(data.indice) && Array.isArray(data.fichas)) {
-      // el formato antiguo no incluía mangas: se conservan los actuales
-      db = migrar({ animeIndex: data.indice, animes: data.fichas });
-      db.obras.push(...leer().obras.filter((o) => o.tipo_obra === 'manga'));
-    } else throw new Error('El archivo no tiene un formato reconocido.');
-    escribir(db);
-  }
-
-  // Solo para probar la interfaz. Elimínala cuando tengas backend.
-  async function cargarEjemplos({ dia, temporada_emision }) {
-    const db = leer();
-    [['Ejemplo: Academia Estelar', 'anime', 'Viendo', dia, 'Comedia', { Divertido: 80 }],
-     ['Ejemplo: Bosque de Niebla', 'anime', 'Viendo', dia, 'Aventura', { Emocionante: 70, Triste: 30 }],
-     ['Ejemplo: Carta de Verano', 'anime', 'Pendiente', 'Viernes', 'Romance', { Romántico: 90 }],
-     ['Ejemplo: El Último Tomo', 'manga', 'Viendo', '', 'Misterio', { Emocionante: 60 }],
-    ].forEach(([nombre, tipo, progreso, d, genero, attrs]) => {
-      if (db.obras.some((o) => o.nombre === nombre)) return;
-      const o = crearObra(nombre, tipo, progreso);
-      const t = temporadaVacia({ nombre, tipo: tipo === 'anime' ? 'Anime' : 'Manga', genero, progreso,
-        dia_emision: d, temporada_emision: tipo === 'anime' ? temporada_emision : '', estado_emision: 'En emisión' });
-      Object.assign(t.atributos, attrs);
-      o.temporadas.push(t);
-      db.obras.push(o);
+    return req('/api/ia', {
+      method: 'POST',
+      body: JSON.stringify({ mensaje, buscar_en, formato }),
     });
-    escribir(db);
+  }
+
+  async function exportarDatos() {
+    return req('/api/exportar');
+  }
+
+  async function importarDatos(data) {
+    await req('/api/importar', { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  // fecha ('AAAA-MM-DD…' o marca de tiempo) como día sin horas; null si no vale
+  function diaDe(valor) {
+    if (!valor) return null;
+    if (typeof valor === 'number') {
+      const f = new Date(valor < 1e11 ? valor * 1000 : valor); // segundos o milisegundos
+      return Date.UTC(f.getFullYear(), f.getMonth(), f.getDate());
+    }
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(valor);
+    return m ? Date.UTC(+m[1], m[2] - 1, +m[3]) : null;
+  }
+
+  // primer día de «Otoño 2026», etc.
+  function comienzoTemporada(txt) {
+    const [estacion, anio] = String(txt || '').split(' ');
+    const i = CONSTANTES.ESTACIONES.indexOf(estacion);
+    return i >= 0 && Number(anio) ? Date.UTC(Number(anio), i * 3, 1) : null;
+  }
+
+  /* Capítulo de esta semana (siempre 1 o más). Sin fecha_inicio_emision se estima
+     desde la fecha de creación, nunca antes del comienzo de su temporada. */
+  function capituloOficial(t, creadoEn) {
+    let inicio = diaDe(t.fecha_inicio_emision);
+    if (inicio === null) {
+      const creado = diaDe(t.creado_en || creadoEn);
+      if (creado !== null) inicio = Math.max(creado, comienzoTemporada(t.temporada_emision) ?? creado);
+    }
+    if (inicio === null) return 1;
+    const ahora = new Date();
+    const hoy = Date.UTC(ahora.getFullYear(), ahora.getMonth(), ahora.getDate());
+    const cap = Math.max(1, Math.floor((hoy - inicio) / (7 * 86400000)) + 1);
+    const total = totalEpisodios(t);
+    return total ? Math.min(cap, total) : cap;
+  }
+  function totalEpisodios(t) {
+    const n = Number(t?.episodios);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  }
+
+  /* ---- AniList (GraphQL público, sin clave). Límite aproximado: 30 peticiones/min ---- */
+  // la URL va partida para que no se recorte al copiar y pegar
+  const ANILIST = 'https://' + 'graphql.anilist.co';
+  const ESTACION_ANILIST = { WINTER: 'Invierno', SPRING: 'Primavera', SUMMER: 'Verano', FALL: 'Otoño' };
+  const cacheAniList = new Map();
+
+  const consultaAniList = (cuantas, orden) => `
+    query ($search: String, $type: MediaType) {
+      Page(perPage: ${cuantas}) {
+        media(search: $search, type: $type, sort: ${orden}, isAdult: false) {
+          title { romaji english }
+          format status season seasonYear
+          startDate { year month day }
+          episodes chapters duration
+          nextAiringEpisode { airingAt }
+          staff(sort: [RELEVANCE], perPage: 10) { edges { role node { name { full } } } }
+          studios(isMain: true) { nodes { name } }
+          genres
+          description(asHtml: false)
+          coverImage { medium large }
+        }
+      }
+    }`;
+
+  const TIPO_ANILIST = {
+    TV: 'Anime', TV_SHORT: 'Anime', MOVIE: 'Película', OVA: 'OVA', ONA: 'ONA',
+    MANGA: 'Manga', ONE_SHOT: 'One-shot', NOVEL: 'Novela ligera',
+  };
+  const ESTADO_ANILIST = { FINISHED: 'Finalizado', RELEASING: 'En emisión', NOT_YET_RELEASED: 'Próximamente' };
+
+  // creador original o, si no hay, autor de la historia o director principal (por ese orden)
+  const ROLES_CREADOR = [
+    /^original creator/i, /^original story/i, /^story & art/i, /^story( \(|$)/i,
+    /^(chief )?director( \(|$)/i, /^art( \(|$)/i,
+  ];
+  function creadorDe(staff) {
+    for (const rol of ROLES_CREADOR) {
+      const quien = (staff?.edges || []).find((e) => rol.test(e.role || ''));
+      if (quien?.node?.name?.full) return quien.node.name.full;
+    }
+    return '';
+  }
+
+  function duracionTexto(minutos) {
+    if (!minutos) return '';
+    if (minutos < 60) return `${minutos} min`;
+    const resto = minutos % 60;
+    return `${Math.floor(minutos / 60)}h${resto ? ` ${resto} min` : ''}`;
+  }
+
+  // 'AAAA-MM-DD' solo si AniList da la fecha completa
+  function fechaIso({ year, month, day } = {}) {
+    if (!year || !month || !day) return '';
+    return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+
+  // en emisión manda el próximo capítulo (en tu hora local); si no, la fecha de estreno
+  function diaEmision(m, fecha) {
+    const proximo = m.status === 'RELEASING' && m.nextAiringEpisode?.airingAt;
+    const d = proximo ? new Date(proximo * 1000) : fecha ? new Date(`${fecha}T12:00:00`) : null;
+    return d ? CONSTANTES.DIAS[(d.getDay() + 6) % 7] : '';
+  }
+
+  function textoPlano(html) {
+    const conSaltos = String(html || '').replace(/\n/g, ' ').replace(/<br\s*\/?>/gi, '\n');
+    // DOMParser quita las etiquetas y traduce entidades sin ejecutar nada
+    const texto = new DOMParser().parseFromString(conSaltos, 'text/html').body.textContent;
+    return texto.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  async function pedirAniList(texto, tipoObra, query, preferido, signal) {
+    const type = tipoObra === 'manga' ? 'MANGA' : 'ANIME';
+    const clave = JSON.stringify([query, type, texto.toLowerCase()]);
+    if (cacheAniList.has(clave)) return cacheAniList.get(clave);
+
+    // se corta a los 8 s, o antes si quien llama cancela
+    const control = new AbortController();
+    const cortar = () => control.abort();
+    signal?.addEventListener('abort', cortar);
+    const reloj = setTimeout(cortar, 8000);
+    try {
+      const res = await fetch(ANILIST, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ query, variables: { search: texto, type } }),
+        signal: control.signal,
+      });
+      if (!res.ok) throw new Error(`AniList respondió ${res.status}`);
+      const lista = ((await res.json()).data?.Page?.media || []).map((m) => {
+        const titulos = [m.title?.english, m.title?.romaji].filter(Boolean);
+        const mes = m.startDate?.month;
+        const estaciones = CONSTANTES.ESTACIONES;
+        const fecha = type === 'ANIME' ? fechaIso(m.startDate || {}) : '';
+        return {
+          // si escribes en romaji se muestra en romaji; si no, en inglés
+          titulo: titulos.find((t) => t.toLowerCase().startsWith(preferido.toLowerCase())) || titulos[0] || '',
+          tipo: TIPO_ANILIST[m.format] || '',
+          creador: creadorDe(m.staff),
+          duracion: type === 'ANIME' ? duracionTexto(m.duration) : '',
+          estado_emision: ESTADO_ANILIST[m.status] || '',
+          fecha_inicio_emision: fecha,
+          dia_emision: type === 'ANIME' ? diaEmision(m, fecha) : '',
+          anio: String((type === 'ANIME' && m.seasonYear) || m.startDate?.year || ''),
+          estacion: type === 'ANIME'
+            ? ESTACION_ANILIST[m.season] || (mes ? estaciones[Math.floor((mes - 1) / 3)] : '')
+            : '',
+          episodios: String((type === 'ANIME' ? m.episodes : m.chapters) || ''),
+          estudio: (m.studios?.nodes || []).map((x) => x.name).join(', '),
+          genero: (m.genres || []).join(', '),
+          sinopsis: textoPlano(m.description),
+          miniatura: m.coverImage?.medium || m.coverImage?.large || '',
+          portada: m.coverImage?.large || m.coverImage?.medium || '',
+        };
+      });
+      cacheAniList.set(clave, lista);
+      return lista;
+    } finally {
+      clearTimeout(reloj);
+      signal?.removeEventListener('abort', cortar);
+    }
+  }
+
+  /* ---- Traducción de sinopsis (inglés → español), sin clave ---- */
+  const TRADUCTOR_GOOGLE = 'https://' + 'translate.googleapis.com/translate_a/single'; // no oficial
+  const TRADUCTOR_MYMEMORY = 'https://' + 'api.mymemory.translated.net/get'; // reserva: 500 bytes por petición
+
+  async function pedirJson(url) {
+    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    if (!res.ok) throw new Error(`El traductor respondió ${res.status}`);
+    return res.json();
+  }
+
+  async function conGoogle(texto) {
+    const q = new URLSearchParams({ client: 'gtx', sl: 'en', tl: 'es', dt: 't', q: texto });
+    const datos = await pedirJson(`${TRADUCTOR_GOOGLE}?${q}`);
+    const salida = datos[0].map((frase) => frase[0]).join('').trim();
+    if (!salida) throw new Error('Traducción vacía');
+    return salida;
+  }
+
+  // trocea por palabras sin pasar del límite de bytes
+  function trocear(texto, limite = 480) {
+    const bytes = (x) => new TextEncoder().encode(x).length;
+    const trozos = [];
+    let actual = '';
+    for (const palabra of texto.split(' ')) {
+      const junto = actual ? `${actual} ${palabra}` : palabra;
+      if (actual && bytes(junto) > limite) {
+        // mejor cortar al final de la última frase completa
+        const punto = Math.max(actual.lastIndexOf('. '), actual.lastIndexOf('! '), actual.lastIndexOf('? '));
+        const resto = punto > 0 ? actual.slice(punto + 2) : '';
+        trozos.push(punto > 0 ? actual.slice(0, punto + 1) : actual);
+        actual = resto ? `${resto} ${palabra}` : palabra;
+        if (bytes(actual) > limite) { trozos.push(resto); actual = palabra; }
+      } else actual = junto;
+    }
+    if (actual) trozos.push(actual);
+    return trozos.filter(Boolean);
+  }
+
+  async function conMyMemory(texto) {
+    const lineas = [];
+    for (const linea of texto.split('\n')) {
+      const partes = [];
+      for (const trozo of linea.trim() ? trocear(linea) : []) {
+        const q = new URLSearchParams({ q: trozo, langpair: 'en|es' });
+        const datos = await pedirJson(`${TRADUCTOR_MYMEMORY}?${q}`);
+        const salida = datos.responseData?.translatedText;
+        // al agotar el cupo diario devuelve un aviso en lugar de la traducción
+        if (Number(datos.responseStatus) !== 200 || !salida || /^MYMEMORY WARNING/i.test(salida)) {
+          throw new Error('MyMemory no pudo traducir');
+        }
+        partes.push(salida);
+      }
+      lineas.push(partes.join(' '));
+    }
+    return lineas.join('\n');
+  }
+
+  // nunca falla: si no se puede traducir devuelve el original en inglés
+  async function traducirSinopsis(texto) {
+    if (!texto) return '';
+    for (const traductor of [conGoogle, conMyMemory]) {
+      try { return await traductor(texto); }
+      catch (err) { console.warn('[Traducción]', err.message); }
+    }
+    return texto;
+  }
+
+  // sugerencias del formulario
+  async function buscarSugerencias(texto, tipoObra, { signal } = {}) {
+    return pedirAniList(texto, tipoObra, consultaAniList(5, 'POPULARITY_DESC'), texto, signal);
+  }
+
+  // la coincidencia más cercana a un título concreto (carátulas de Animag IA); null si no hay
+  async function buscarFicha(titulo, tipoObra) {
+    const [ficha] = await pedirAniList(titulo, tipoObra, consultaAniList(1, 'SEARCH_MATCH'), titulo);
+    return ficha || null;
+  }
+
+  /* Intenta copiar la portada a tu servidor (/uploads); si no se puede, se guarda el enlace. */
+  async function importarPortada(url) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) return url;
+      const blob = await res.blob();
+      const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' }[blob.type];
+      if (!ext) return url;
+      return await subirPortada(new File([blob], `portada.${ext}`, { type: blob.type }));
+    } catch {
+      return url;
+    }
   }
 
   window.API = Object.freeze({
-    CONSTANTES, capituloOficial, totalEpisodios, obtenerObras, obtenerObra, guardarObra, eliminarObra,
-    guardarTemporada, eliminarTemporada, moverTemporada, subirPortada, obtenerNoticias,
-    obtenerEstadisticas, obtenerVitrinas, buscarSugerencias, importarPortada, consultarIA, exportarDatos, importarDatos, cargarEjemplos,
+    CONSTANTES,
+    buscarSugerencias,
+    buscarFicha,
+    traducirSinopsis,
+    importarPortada,
+    capituloOficial,
+    totalEpisodios,
+    obtenerObras,
+    obtenerObra,
+    guardarObra,
+    eliminarObra,
+    guardarTemporada,
+    eliminarTemporada,
+    moverTemporada,
+    subirPortada,
+    obtenerNoticias,
+    obtenerEstadisticas,
+    obtenerVitrinas,
+    obtenerTitulosCompletados,
+    consultarIA,
+    exportarDatos,
+    importarDatos,
   });
 })();

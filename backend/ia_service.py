@@ -3,6 +3,7 @@ import json
 import urllib.parse
 import httpx
 import pandas as pd
+import asyncio
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -13,6 +14,25 @@ load_dotenv(db.BASE_DIR / "backend" / ".env")
 API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 client = genai.Client(api_key=API_KEY) if API_KEY else None
 
+
+import time
+
+def _llamar_gemini(prompt: str):
+    modelos = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+    for modelo in modelos:
+        try:
+            resp = client.models.generate_content(
+                model=modelo,
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
+            )
+            return json.loads(resp.text)
+        except Exception as e:
+            print(f"[IA aviso con {modelo}]: {e}")
+    return {
+        "texto": "Los servidores de Gemini están un poco saturados ahora mismo. Inténtalo de nuevo en unos segundos.",
+        "recomendaciones": [],
+    }
 
 def obtener_dataframe():
     obras = db.obtener_obras()
@@ -95,9 +115,10 @@ def calcular_estadisticas():
 async def buscar_info_jikan(titulo: str, formato: str = "anime"):
     tipo_api = "manga" if formato == "manga" else "anime"
     q = urllib.parse.quote(titulo)
-    url = f"https://jikan.moe{tipo_api}?q={q}&limit=1"
+    url = "https://" + "api.jikan.moe/v4/" + f"{tipo_api}?q={q}&limit=1"
     try:
-        async with httpx.AsyncClient(timeout=6.0) as http:
+        transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0")
+        async with httpx.AsyncClient(timeout=8.0, transport=transport, headers={"User-Agent": "AniMag/1.0"}) as http:
             r = await http.get(url)
             if r.status_code == 200:
                 items = r.json().get("data", [])
@@ -114,8 +135,8 @@ async def buscar_info_jikan(titulo: str, formato: str = "anime"):
                         "episodios": str(eps),
                         "sinopsis": sinopsis,
                     }
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[Jikan aviso] {type(e).__name__} buscando «{titulo}»: {e}")
     return {"titulo": titulo, "portada": "", "genero": "", "episodios": "", "sinopsis": ""}
 
 
@@ -132,7 +153,6 @@ async def recomendar_ia(mensaje: str, modo: str = "pendientes", formato: str = "
     else:
         df_filtrado = df
 
-    # Perfil de gustos (obras con 4 o más estrellas)
     favoritos = []
     if not df.empty:
         fav_df = df[df["estrellas"] >= 4.0]
@@ -184,12 +204,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido con esta estructura:
   ]
 }}
 """
-        resp = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json"),
-        )
-        datos_ia = json.loads(resp.text)
+        datos_ia = _llamar_gemini(prompt)
 
         mapa_pend = {p["nombre"].lower(): p for p in pendientes}
         tarjetas = []
@@ -206,7 +221,6 @@ Devuelve EXCLUSIVAMENTE un JSON válido con esta estructura:
         return {"texto": datos_ia.get("texto", ""), "tarjetas": tarjetas}
 
     else:
-        # Modo "nuevos": recomendar obras que NO estén en la biblioteca
         ya_conocidos = df["nombre"].tolist() if not df.empty else []
         obras_padre = df["obra_nombre"].unique().tolist() if not df.empty else []
         excluir = list(set(ya_conocidos + obras_padre))
@@ -231,25 +245,20 @@ Devuelve EXCLUSIVAMENTE un JSON válido con esta estructura:
   ]
 }}
 """
-        resp = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json"),
-        )
-        datos_ia = json.loads(resp.text)
+        datos_ia = _llamar_gemini(prompt)
 
+        recs = datos_ia.get("recomendaciones", [])
         tarjetas = []
-        for rec in datos_ia.get("recomendaciones", []):
+        for rec in recs:
             tipo_rec = rec.get("tipo_obra", "anime").lower()
-            info_mal = await buscar_info_jikan(rec.get("titulo_oficial", ""), tipo_rec)
             tarjetas.append(
                 {
-                    "nombre": info_mal["titulo"],
+                    "nombre": rec.get("titulo_oficial", ""),
                     "tipo_obra": tipo_rec,
-                    "genero": info_mal["genero"],
-                    "episodios": info_mal["episodios"],
-                    "sinopsis": info_mal["sinopsis"],
-                    "portada": info_mal["portada"],
+                    "genero": "",
+                    "episodios": "",
+                    "sinopsis": "",
+                    "portada": "",
                     "motivo": rec.get("motivo", ""),
                     "es_nuevo": True,
                 }

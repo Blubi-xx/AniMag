@@ -268,11 +268,11 @@
     };
   }
 
-  /* ---------------- autocompletado del nombre (Jikan) ---------------- */
+  /* ---------------- autocompletado del nombre (AniList) ---------------- */
   function activarSugerencias(form, ponerPortada, hayPortada) {
     const campo = $('#nombre');
     const panel = $('#sugerenciasNombre');
-    let espera, peticion, resultados = [], marcada = -1;
+    let espera, peticion, resultados = [], marcada = -1, enCurso = 0;
 
     const cerrar = () => {
       clearTimeout(espera);
@@ -298,7 +298,7 @@
             <span><strong>${esc(s.titulo)}</strong><small>${esc([s.tipo, s.anio, s.episodios && `${s.episodios} ${esAnime ? 'ep.' : 'cap.'}`].filter(Boolean).join(' · '))}</small></span>
           </button>`).join('') : '<p class="estado">Sin resultados</p>');
       } catch (err) {
-        if (!signal.aborted) abrir('<p class="estado">MyAnimeList no responde ahora mismo</p>');
+        if (!signal.aborted) abrir('<p class="estado">AniList no responde ahora mismo</p>');
       }
     }
 
@@ -307,22 +307,34 @@
       // el nombre solo se completa si estaba a medias (así no se pierde un «T-2» tuyo)
       if (s.titulo.toLowerCase().startsWith(campo.value.trim().toLowerCase())) campo.value = s.titulo;
       const rellenar = (n, valor) => { const el = form.elements[n]; if (el && valor && ['', '?'].includes(el.value.trim())) el.value = valor; };
-      rellenar('estudio', s.estudio);
-      rellenar('genero', s.genero);
-      rellenar('episodios', s.episodios);
-      rellenar('sinopsis', s.sinopsis);
+      ['creador', 'estudio', 'genero', 'tipo', 'episodios', 'duracion', 'estado_emision',
+        'fecha_inicio_emision', 'dia_emision'].forEach((n) => rellenar(n, s[n]));
       if (!esAnime) rellenar('anio_publicacion', s.anio);
       else if (!form.elements.estacion.value && !form.elements.anio.value && s.estacion && s.anio) {
         form.elements.estacion.value = s.estacion;
         form.elements.anio.value = s.anio;
       }
-      if (s.portada && !hayPortada()) {
-        $('#guardar').disabled = true; // esperar a la portada antes de guardar
-        const nueva = await API.importarPortada(s.portada);
-        if (!form.isConnected) return;
-        ponerPortada(nueva);
-        $('#guardar').disabled = false;
+
+      const tareas = [];
+      const sinopsis = form.elements.sinopsis;
+      if (s.sinopsis && !sinopsis.value.trim()) {
+        const anterior = sinopsis.placeholder;
+        sinopsis.placeholder = 'Traduciendo…';
+        tareas.push(API.traducirSinopsis(s.sinopsis).then((texto) => {
+          sinopsis.placeholder = anterior;
+          rellenar('sinopsis', texto); // no pisa lo que hayas escrito mientras tanto
+        }));
       }
+      if (s.portada && !hayPortada()) {
+        tareas.push(API.importarPortada(s.portada).then((nueva) => { if (form.isConnected) ponerPortada(nueva); }));
+      }
+      if (!tareas.length) return;
+      // esperar a la sinopsis y la portada antes de guardar
+      enCurso += 1;
+      $('#guardar').disabled = true;
+      await Promise.allSettled(tareas);
+      enCurso -= 1;
+      if (!enCurso && form.isConnected) $('#guardar').disabled = false;
     }
 
     campo.addEventListener('input', () => {

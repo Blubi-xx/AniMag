@@ -1,11 +1,9 @@
-import os
-import sys
+import re
 import uuid
-import platform
-import subprocess
 from pathlib import Path
 from typing import Optional
 
+import httpx
 import feedparser
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
@@ -34,7 +32,6 @@ def startup_event():
     db.init_db()
 
 
-# --- MODELOS DE DATOS ---
 class ObraIn(BaseModel):
     id: Optional[str] = None
     tipo_obra: str = "anime"
@@ -44,39 +41,46 @@ class ObraIn(BaseModel):
 
 class TemporadaIn(BaseModel):
     id: Optional[str] = None
-    nombre: str = ""
-    creador: str = ""
-    estudio: str = ""
-    genero: str = ""
-    tipo: str = ""
-    temporada: str = ""
-    episodios: str = ""
-    duracion: str = ""
-    estado_emision: str = ""
-    temporada_emision: str = ""
-    dia_emision: str = ""
-    sinopsis: str = ""
-    progreso: str = "Pendiente"
-    plataformas: list[str] = []
-    atributos: dict = {}
-    personajes: list[str] = []
-    openings: list[str] = []
-    endings: list[str] = []
-    momentos: str = ""
-    portada: str = ""
-    estrellas: float = 0
+    nombre: Optional[str] = None
+    creador: Optional[str] = None
+    estudio: Optional[str] = None
+    genero: Optional[str] = None
+    tipo: Optional[str] = None
+    temporada: Optional[str] = None
+    episodios: Optional[str] = None
+    episodios_vistos: Optional[int] = None
+    duracion: Optional[str] = None
+    estado_emision: Optional[str] = None
+    temporada_emision: Optional[str] = None
+    dia_emision: Optional[str] = None
+    fecha_inicio_emision: Optional[str] = None
+    anio_publicacion: Optional[str] = None
+    sinopsis: Optional[str] = None
+    progreso: Optional[str] = None
+    plataformas: Optional[list[str]] = None
+    atributos: Optional[dict] = None
+    personajes: Optional[list[str]] = None
+    openings: Optional[list[str]] = None
+    endings: Optional[list[str]] = None
+    momentos: Optional[str] = None
+    portada: Optional[str] = None
+    estrellas: Optional[float] = None
+
+
+class MoverIn(BaseModel):
+    origen_id: str
+    destino_id: str
 
 
 class ConsultaIAIn(BaseModel):
     mensaje: str
-    modo: str = "pendientes"
+    buscar_en: str = "pendientes"
     formato: str = "ambos"
 
 
-# --- RUTAS DE BIBLIOTECA (OBRAS Y TEMPORADAS) ---
 @app.get("/api/obras")
-def api_obtener_obras(tipo: Optional[str] = None):
-    return db.obtener_obras(tipo)
+def api_obtener_obras(tipo_obra: Optional[str] = None):
+    return db.obtener_obras(tipo_obra)
 
 
 @app.get("/api/obras/{obra_id}")
@@ -104,7 +108,8 @@ def api_eliminar_obra(obra_id: str):
 @app.post("/api/obras/{obra_id}/temporadas")
 def api_guardar_temporada(obra_id: str, temp: TemporadaIn):
     try:
-        return db.guardar_temporada(obra_id, temp.model_dump())
+        datos = {k: v for k, v in temp.model_dump().items() if v is not None}
+        return db.guardar_temporada(obra_id, datos)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -115,7 +120,15 @@ def api_eliminar_temporada(temporada_id: str):
     return {"ok": True}
 
 
-# --- SUBIDA DE PORTADAS ---
+@app.put("/api/temporadas/{temporada_id}/obra")
+def api_mover_temporada(temporada_id: str, body: MoverIn):
+    try:
+        db.mover_temporada(body.origen_id, temporada_id, body.destino_id)
+        return {"ok": True}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.post("/api/portadas")
 async def api_subir_portada(archivo: UploadFile = File(...)):
     ext = Path(archivo.filename or "portada.jpg").suffix.lower() or ".jpg"
@@ -123,12 +136,10 @@ async def api_subir_portada(archivo: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Formato de imagen no válido.")
     nombre_archivo = f"{uuid.uuid4().hex[:12]}{ext}"
     destino = UPLOADS_DIR / nombre_archivo
-    contenido = await archivo.read()
-    destino.write_bytes(contenido)
+    destino.write_bytes(await archivo.read())
     return {"url": f"/uploads/{nombre_archivo}"}
 
 
-# --- IMPORTAR Y EXPORTAR JSON ---
 @app.get("/api/exportar")
 def api_exportar():
     return {"version": 1, "obras": db.obtener_obras()}
@@ -143,59 +154,89 @@ def api_importar(payload: dict):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-# --- NOTICIAS RSS (RAMEN PARA DOS) ---
 @app.get("/api/noticias")
-def api_noticias():
-    feeds = [
-        ("Ramen Para Dos", "https://ramenparados.com"),
-    ]
+async def api_noticias():
+    feeds = [("Ramen Para Dos", "https://ramenparados.com/feed/")]
     noticias = []
-    for fuente, url in feeds:
-        try:
-            parsed = feedparser.parse(url)
-            for entry in parsed.entries[:8]:
-                img = ""
-                if "media_content" in entry and entry.media_content:
-                    img = entry.media_content[0].get("url", "")
-                noticias.append(
-                    {
-                        "titulo": entry.get("title", "Sin titular"),
-                        "fuente": fuente,
-                        "fecha": entry.get("published", "")[:16],
-                        "url": entry.get("link", "#"),
-                        "imagen": img,
-                    }
-                )
-        except Exception:
-            pass
+    async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+        for fuente, url in feeds:
+            try:
+                parsed = feedparser.parse(url)
+                for idx, entry in enumerate(parsed.entries[:6], start=1):
+                    link = entry.get("link", "")
+                    resumen_html = entry.get("summary", "") or entry.get("description", "")
+                    resumen_limpio = re.sub(r"<[^>]+>", "", resumen_html).strip()[:140]
+                    img = ""
+                    if link:
+                        try:
+                            page = await client.get(link)
+                            m = re.search(
+                                r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+                                page.text,
+                            )
+                            if m:
+                                img = m.group(1)
+                        except Exception:
+                            pass
+                    noticias.append(
+                        {
+                            "id": idx,
+                            "etiqueta": fuente,
+                            "titulo": entry.get("title", "Sin titular"),
+                            "resumen": resumen_limpio + ("…" if len(resumen_limpio) == 140 else ""),
+                            "url": link,
+                            "imagen": img,
+                        }
+                    )
+            except Exception:
+                pass
     return noticias
 
 
-# --- ESTADÍSTICAS E IA ---
 @app.get("/api/estadisticas")
 def api_estadisticas():
-    return ia_service.calcular_estadisticas()
+    obras = db.obtener_obras()
+    progresos = ["Viendo", "Pendiente", "Completado", "En pausa", "Dropeado"]
+    res = {
+        "anime": {p: 0 for p in progresos},
+        "manga": {p: 0 for p in progresos},
+        "sin_formulario": 0,
+        "obras": {"anime": 0, "manga": 0},
+    }
+    for o in obras:
+        tipo = o["tipo_obra"]
+        res["obras"][tipo] += 1
+        if not o["temporadas"]:
+            res["sin_formulario"] += 1
+            res[tipo][o["progreso_base"]] += 1
+        else:
+            for t in o["temporadas"]:
+                res[tipo][t["progreso"]] += 1
+    return res
 
 
 @app.post("/api/ia")
 async def api_consultar_ia(consulta: ConsultaIAIn):
-    return await ia_service.recomendar_ia(
-        consulta.mensaje, consulta.modo, consulta.formato
+    resp = await ia_service.recomendar_ia(
+        consulta.mensaje, consulta.buscar_en, consulta.formato
     )
+    tarjetas_formateadas = []
+    for t in resp.get("tarjetas", []):
+        tarjetas_formateadas.append(
+            {
+                "titulo": t.get("nombre", ""),
+                "tipo_obra": t.get("tipo_obra", "anime"),
+                "detalle": " · ".join(filter(None, [t.get("genero"), t.get("motivo")])),
+                "portada": t.get("portada", ""),
+                "obra_id": t.get("obra_id"),
+                "genero": t.get("genero", ""),
+                "episodios": t.get("episodios", ""),
+                "sinopsis": t.get("sinopsis", ""),
+                "es_nuevo": t.get("es_nuevo", False),
+            }
+        )
+    return {"texto": resp.get("texto", ""), "tarjetas": tarjetas_formateadas}
 
 
-# --- APAGAR SERVIDOR (PARA UBUNTU SERVER CON WAKE-ON-LAN) ---
-@app.post("/api/apagar")
-def api_apagar_servidor():
-    if platform.system().lower() == "linux":
-        subprocess.Popen(["sudo", "shutdown", "-h", "now"])
-        return {"ok": True, "mensaje": "Apagando servidor Ubuntu..."}
-    return {
-        "ok": False,
-        "mensaje": "Modo desarrollo en Windows: apagado desactivado por seguridad.",
-    }
-
-
-# --- SERVIR CARPETA UPLOADS Y EL FRONTEND ---
 app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
 app.mount("/", StaticFiles(directory=str(BASE_DIR), html=True), name="frontend")
