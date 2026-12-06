@@ -112,6 +112,19 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+  $('#apagarServidor').onclick = async (e) => {
+    const boton = e.currentTarget;
+    if (!await confirmar('¿Apagar el servidor ahora? Tendrás que despertarlo con Wake-on-LAN para volver a entrar.', 'Apagar')) return;
+    boton.disabled = true;
+    try {
+      const res = await fetch('/api/apagar', { method: 'POST' });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `Error ${res.status}`);
+      aviso('Apagando el servidor… Se desconectará en unos segundos.');
+    } catch (err) {
+      boton.disabled = false;
+      aviso('No se pudo apagar: ' + err.message, true);
+    }
+  };
   $('#importar').onclick = () => $('#archivo').click();
   $('#archivo').onchange = async (e) => {
     const archivo = e.target.files[0];

@@ -250,3 +250,6 @@ a.cifra:hover { transform: translateY(-3px); background: var(--panel-2); }
   font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
 .filtro-lista button:hover, .filtro-lista button:focus-visible { background: rgba(139,92,246,.22); color: var(--texto); }
 .filtro-lista button[aria-selected="true"] { color: #c4b5fd; }
+
+/* ---- botón de apagar servidor: rojo discreto al pasar el ratón ---- */
+.btn.ghost.apagar:hover, .btn.ghost.apagar:focus-visible { background: rgba(220,38,38,.14); border-color: rgba(248,113,113,.45); color: #fca5a5; filter: none; }

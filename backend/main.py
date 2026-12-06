@@ -1,6 +1,7 @@
 import asyncio
 import calendar
 import re
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -8,7 +9,7 @@ from typing import Optional
 
 import httpx
 import feedparser
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -224,6 +225,22 @@ async def api_noticias():
     if ultimas:  # si todo falla no se guarda el vacío
         _cache_noticias.update(hasta=time.time() + 600, datos=ultimas)
     return ultimas or _cache_noticias["datos"]
+
+
+async def _apagar_tras_pausa():
+    await asyncio.sleep(1.5)  # deja que el navegador reciba la respuesta
+    subprocess.Popen(["sudo", "-n", "shutdown", "-h", "now"])  # -n: nunca pide contraseña
+
+
+@app.post("/api/apagar")
+async def api_apagar(request: Request):
+    # CORS está abierto, así que otra web podría lanzar este POST desde tu navegador:
+    # solo se acepta si la petición viene de esta misma página (o sin cabecera Origin, como curl)
+    origen = request.headers.get("origin")
+    if origen and origen.split("://", 1)[-1] != request.headers.get("host"):
+        raise HTTPException(status_code=403, detail="Origen no permitido.")
+    asyncio.create_task(_apagar_tras_pausa())
+    return {"ok": True}
 
 
 @app.get("/api/estadisticas")
