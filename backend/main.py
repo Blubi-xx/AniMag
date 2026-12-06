@@ -1,4 +1,7 @@
+import asyncio
+import calendar
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -154,43 +157,73 @@ def api_importar(payload: dict):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+FEEDS_NOTICIAS = [
+    ("Ramen Para Dos", "https://ramenparados.com" + "/feed/"),
+    ("Ramen Para Dos", "https://ramenparados.com" + "/feed/?paged=2"),
+]
+NOTICIAS_TOTAL = 20
+_cache_noticias = {"hasta": 0.0, "datos": []}
+_RE_OG = re.compile(
+    r'<meta[^>]+(?:property|name)=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']'
+    r'|<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']og:image["\']',
+    re.I,
+)
+
+
+async def _leer_feed(client: httpx.AsyncClient, fuente: str, url: str):
+    try:
+        r = await client.get(url)
+        r.raise_for_status()
+        parsed = feedparser.parse(r.content)  # el feed se descarga con httpx, sin bloquear
+    except Exception as e:
+        print(f"[Noticias aviso] {fuente}: {type(e).__name__}: {e}")
+        return []
+    items = []
+    for entry in parsed.entries:
+        fecha = entry.get("published_parsed") or entry.get("updated_parsed")
+        resumen_html = entry.get("summary", "") or entry.get("description", "")
+        resumen = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", resumen_html)).strip()
+        items.append(
+            {
+                "orden": calendar.timegm(fecha) if fecha else 0,
+                "etiqueta": fuente,
+                "titulo": entry.get("title", "Sin titular"),
+                "resumen": resumen[:140] + ("…" if len(resumen) > 140 else ""),
+                "url": entry.get("link", ""),
+                "imagen": "",
+            }
+        )
+    return items
+
+
+async def _og_image(client: httpx.AsyncClient, url: str) -> str:
+    if not url:
+        return ""
+    try:
+        m = _RE_OG.search((await client.get(url)).text)
+        return (m.group(1) or m.group(2)) if m else ""
+    except Exception:
+        return ""
+
+
 @app.get("/api/noticias")
 async def api_noticias():
-    feeds = [("Ramen Para Dos", "https://ramenparados.com/feed/")]
-    noticias = []
-    async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
-        for fuente, url in feeds:
-            try:
-                parsed = feedparser.parse(url)
-                for idx, entry in enumerate(parsed.entries[:6], start=1):
-                    link = entry.get("link", "")
-                    resumen_html = entry.get("summary", "") or entry.get("description", "")
-                    resumen_limpio = re.sub(r"<[^>]+>", "", resumen_html).strip()[:140]
-                    img = ""
-                    if link:
-                        try:
-                            page = await client.get(link)
-                            m = re.search(
-                                r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
-                                page.text,
-                            )
-                            if m:
-                                img = m.group(1)
-                        except Exception:
-                            pass
-                    noticias.append(
-                        {
-                            "id": idx,
-                            "etiqueta": fuente,
-                            "titulo": entry.get("title", "Sin titular"),
-                            "resumen": resumen_limpio + ("…" if len(resumen_limpio) == 140 else ""),
-                            "url": link,
-                            "imagen": img,
-                        }
-                    )
-            except Exception:
-                pass
-    return noticias
+    if time.time() < _cache_noticias["hasta"]:
+        return _cache_noticias["datos"]
+    async with httpx.AsyncClient(
+        timeout=6.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0 AniMag/1.0"}
+    ) as client:
+        por_feed = await asyncio.gather(*(_leer_feed(client, f, u) for f, u in FEEDS_NOTICIAS))
+        todas = [n for lista in por_feed for n in lista]
+        todas.sort(key=lambda n: n["orden"], reverse=True)  # la más reciente primero
+        ultimas = todas[:NOTICIAS_TOTAL]
+        imagenes = await asyncio.gather(*(_og_image(client, n["url"]) for n in ultimas))
+    for i, (n, img) in enumerate(zip(ultimas, imagenes), start=1):
+        n["id"], n["imagen"] = i, img
+        del n["orden"]
+    if ultimas:  # si todo falla no se guarda el vacío
+        _cache_noticias.update(hasta=time.time() + 600, datos=ultimas)
+    return ultimas or _cache_noticias["datos"]
 
 
 @app.get("/api/estadisticas")

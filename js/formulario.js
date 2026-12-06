@@ -88,7 +88,7 @@
             </div>
           </section>
           <div class="acciones">
-            <button class="btn" id="editar">Editar</button>
+            <button class="btn editar" id="editar">Editar</button>
             <button class="btn danger" id="eliminar">Eliminar</button>
           </div>
         </div>
@@ -215,6 +215,8 @@
       pintarImagen();
     }, () => Boolean(imagen));
 
+    // si tocas el día a mano, ya cuenta como planificado
+    $('#dia_emision')?.addEventListener('change', () => { delete form.dataset.diaAuto; });
     $('#estrellas').oninput = pintarEstrellas;
     $('#fichero').onchange = async (e) => {
       if (!e.target.files[0]) return;
@@ -251,6 +253,12 @@
       };
       ['nombre', 'creador', 'estudio', 'genero', 'tipo', 'episodios', 'duracion', 'estado_emision', 'sinopsis', 'progreso', 'momentos']
         .forEach((n) => { datos[n] = v(n); });
+      if (esAnime) {
+        // un «Pendiente» con el día puesto por AniList no se planifica solo en el calendario
+        if (datos.progreso === 'Pendiente' && form.dataset.diaAuto) datos.temporada = API.SIN_PLANIFICAR;
+        else if (temp?.temporada === API.SIN_PLANIFICAR
+          && (datos.progreso !== 'Pendiente' || datos.dia_emision !== temp.dia_emision)) datos.temporada = '';
+      }
       $('#guardar').disabled = true;
       try {
         const destinoId = $('#obraDestino').value;
@@ -307,6 +315,7 @@
       // el nombre solo se completa si estaba a medias (así no se pierde un «T-2» tuyo)
       if (s.titulo.toLowerCase().startsWith(campo.value.trim().toLowerCase())) campo.value = s.titulo;
       const rellenar = (n, valor) => { const el = form.elements[n]; if (el && valor && ['', '?'].includes(el.value.trim())) el.value = valor; };
+      if (s.dia_emision && form.elements.dia_emision?.value === '') form.dataset.diaAuto = '1';
       ['creador', 'estudio', 'genero', 'tipo', 'episodios', 'duracion', 'estado_emision',
         'fecha_inicio_emision', 'dia_emision'].forEach((n) => rellenar(n, s[n]));
       if (!esAnime) rellenar('anio_publicacion', s.anio);

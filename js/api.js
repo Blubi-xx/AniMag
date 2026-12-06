@@ -32,6 +32,8 @@
     DIAS: ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'],
     ATRIBUTOS: ['Romántico', 'Divertido', 'Triste', 'Emocionante', 'Frustrante'],
     PLATAFORMAS_MANGA: ['Físico', 'MangaOni', 'ManhwaWeb', 'InManga', 'MangaDex', 'Novel Cool'],
+    GENEROS: ['Acción', 'Aventura', 'Comedia', 'Drama', 'Ecchi', 'Fantasía', 'Terror', 'Mahou Shoujo', 'Mecha', 'Música',
+      'Deportes', 'Misterio', 'Psicológico', 'Romance', 'Ciencia ficción', 'Slice of life', 'Yuri', 'Yaoi', 'Gore', 'Hentai'],
     PLATAFORMAS: ['Anime id', 'Netflix', 'Prime Video', 'AnimeFLV', 'AnimeFlash', 'AnimeFenix', 'AnimeMew', 'JKAnime', 'MonosChinos'],
   });
 
@@ -97,6 +99,27 @@
     if (!res.ok) throw new Error('No se pudo subir la imagen al servidor.');
     const data = await res.json();
     return data.url;
+  }
+
+  /* ---- Géneros y año de una ficha ---- */
+  const GENEROS_ES = {
+    action: 'Acción', adventure: 'Aventura', comedy: 'Comedia', drama: 'Drama', fantasy: 'Fantasía', horror: 'Terror',
+    music: 'Música', sports: 'Deportes', mystery: 'Misterio', psychological: 'Psicológico', romance: 'Romance',
+    'sci-fi': 'Ciencia ficción', supernatural: 'Sobrenatural', thriller: 'Suspense', 'slice of life': 'Slice of life',
+  };
+  const listaGeneros = (texto) => String(texto || '').split(/[,/·]/).map((g) => g.trim()).filter(Boolean)
+    .map((g) => GENEROS_ES[g.toLowerCase()] || g);
+  const traducirGeneros = (texto) => listaGeneros(texto).join(', ');
+
+  // para comparar sin importar mayúsculas, tildes o si se guardó en inglés
+  const claveGenero = (g) => String(g).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const generosDe = (t) => listaGeneros(t?.genero).map(claveGenero);
+
+  // año de emisión o publicación de una ficha; null si no consta
+  function anioDe(t) {
+    const m = /(?:19|20)\d{2}/.exec([t?.temporada_emision, t?.anio_publicacion, t?.fecha_inicio_emision, t?.temporada]
+      .find((v) => /(?:19|20)\d{2}/.test(v || '')) || '');
+    return m ? Number(m[0]) : null;
   }
 
   /* ---- Stats calculadas a partir de las obras ---- */
@@ -206,7 +229,8 @@
           episodes chapters duration
           nextAiringEpisode { airingAt }
           staff(sort: [RELEVANCE], perPage: 10) { edges { role node { name { full } } } }
-          studios(isMain: true) { nodes { name } }
+          studios { edges { isMain node { name } } }
+          externalLinks { site type language }
           genres
           description(asHtml: false)
           coverImage { medium large }
@@ -253,6 +277,17 @@
     return d ? CONSTANTES.DIAS[(d.getDay() + 6) % 7] : '';
   }
 
+  /* AniList no guarda editorial ni revista de un manga: se usa su «studio» si lo tiene y,
+     si no, la web de publicación en el idioma original. A menudo no hay ninguna. */
+  const REDES = /official|twitter|^x$|instagram|youtube|tiktok|facebook|pixiv$|weibo|bilibili|wikipedia/i;
+  function estudioDe(m, type) {
+    const todos = m.studios?.edges || [];
+    const elegidos = type === 'ANIME' ? todos.filter((e) => e.isMain) : todos;
+    const nombres = elegidos.map((e) => e.node?.name).filter(Boolean).join(', ');
+    if (nombres || type === 'ANIME') return nombres;
+    return (m.externalLinks || []).find((l) => ['Japanese', 'Korean', 'Chinese'].includes(l.language) && !REDES.test(l.site))?.site || '';
+  }
+
   function textoPlano(html) {
     const conSaltos = String(html || '').replace(/\n/g, ' ').replace(/<br\s*\/?>/gi, '\n');
     // DOMParser quita las etiquetas y traduce entidades sin ejecutar nada
@@ -297,8 +332,9 @@
             ? ESTACION_ANILIST[m.season] || (mes ? estaciones[Math.floor((mes - 1) / 3)] : '')
             : '',
           episodios: String((type === 'ANIME' ? m.episodes : m.chapters) || ''),
-          estudio: (m.studios?.nodes || []).map((x) => x.name).join(', '),
-          genero: (m.genres || []).join(', '),
+          titulos,
+          estudio: estudioDe(m, type),
+          genero: traducirGeneros((m.genres || []).join(', ')),
           sinopsis: textoPlano(m.description),
           miniatura: m.coverImage?.medium || m.coverImage?.large || '',
           portada: m.coverImage?.large || m.coverImage?.medium || '',
@@ -390,6 +426,66 @@
     return ficha || null;
   }
 
+  /* ---- Ficha completa para guardar sin pasar por el formulario ---- */
+  const MARCA_TEMPORADA = /(?:(?<!['’])\b(?:T|S)[-\s]?|\b(?:temporada|season)\s*)(\d{1,2})\b/i;
+  const MARCA_EXTRA = /pel[ií]cula|movie|\bova\b|\bona\b|especial/i;
+
+  const esTemporada = (titulos, n) => {
+    const romano = ['', 'I', 'II', 'III', 'IV', 'V', 'VI'][n];
+    const patron = new RegExp(`season ${n}\\b|\\b${n}(nd|rd|th) season| ${n}$${romano ? `| ${romano}\\b` : ''}`, 'i');
+    return titulos.some((t) => patron.test(t));
+  };
+
+  // una sugerencia de AniList convertida en campos para guardar (sinopsis en español y portada importada)
+  async function datosDeFicha(ficha, tipoObra) {
+    const [sinopsis, portada] = await Promise.all([
+      traducirSinopsis(ficha.sinopsis),
+      ficha.portada ? importarPortada(ficha.portada) : '',
+    ]);
+    return sinVacios({
+      creador: ficha.creador, estudio: ficha.estudio, genero: ficha.genero, sinopsis, portada,
+      tipo: ficha.tipo, episodios: ficha.episodios, duracion: ficha.duracion, estado_emision: ficha.estado_emision,
+      ...(tipoObra === 'manga' ? { anio_publicacion: ficha.anio } : {
+        temporada_emision: ficha.estacion && ficha.anio ? `${ficha.estacion} ${ficha.anio}` : '',
+        fecha_inicio_emision: ficha.fecha_inicio_emision, dia_emision: ficha.dia_emision,
+      }),
+    });
+  }
+  const sinVacios = (datos) => Object.fromEntries(Object.entries(datos).filter(([, v]) => v));
+
+  /* ---- Qué sale en el calendario ----
+     Un anime añadido como «Pendiente» desde Animag IA o la Biblioteca guarda el día de AniList, pero aún
+     no está planificado. Se marca en el campo «temporada», que los animes no usan para nada más. */
+  const SIN_PLANIFICAR = 'sin planificar';
+  const enCalendario = (t) => Boolean(t.dia_emision) && !(t.progreso === 'Pendiente' && t.temporada === SIN_PLANIFICAR);
+
+  /* Devuelve { datos, parcial } o null si AniList no responde o no encuentra nada.
+     «parcial»: se pidió una temporada, película u OVA que no se ha podido identificar,
+     así que solo se rellena lo común a toda la franquicia. */
+  async function fichaCompleta(titulo, tipoObra, { entrada = '' } = {}) {
+    try {
+      const todo = `${titulo} ${entrada}`;
+      const marca = MARCA_TEMPORADA.exec(todo);
+      const numero = marca ? Number(marca[1]) : 0;
+      // algo aparte de la serie: lo escrito en «opcional» o «(Película …)» en el título
+      const extra = !marca && (Boolean(entrada) || (titulo.match(/\([^)]*\)/g) || []).some((x) => MARCA_EXTRA.test(x)));
+      const base = titulo.replace(MARCA_TEMPORADA, ' ').replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim() || titulo;
+
+      let ficha = numero > 1 ? await buscarFicha(`${base} season ${numero}`, tipoObra) : null;
+      let parcial = extra;
+      if (numero > 1 && !(ficha && esTemporada(ficha.titulos, numero))) parcial = true;
+      if (!ficha || parcial) ficha = await buscarFicha(base, tipoObra);
+      if (!ficha) return null;
+
+      if (!parcial) return { datos: await datosDeFicha(ficha, tipoObra), parcial };
+      const tipo = /pel[ií]cula|movie/i.test(todo) ? 'Película' : /\bova\b/i.test(todo) ? 'OVA' : /\bona\b/i.test(todo) ? 'ONA' : '';
+      return { datos: sinVacios({ creador: ficha.creador, estudio: ficha.estudio, genero: ficha.genero, tipo }), parcial };
+    } catch (err) {
+      console.warn(`[AniList] ${titulo}: ${err.message}`);
+      return null;
+    }
+  }
+
   /* Intenta copiar la portada a tu servidor (/uploads); si no se puede, se guarda el enlace. */
   async function importarPortada(url) {
     try {
@@ -409,6 +505,14 @@
     buscarSugerencias,
     buscarFicha,
     traducirSinopsis,
+    traducirGeneros,
+    generosDe,
+    claveGenero,
+    anioDe,
+    fichaCompleta,
+    datosDeFicha,
+    SIN_PLANIFICAR,
+    enCalendario,
     importarPortada,
     capituloOficial,
     totalEpisodios,

@@ -64,23 +64,31 @@
         const item = tarjetas[Number(btn.dataset.idx)];
         if (!item) return;
         btn.disabled = true;
-        btn.textContent = 'Guardando...';
+        btn.textContent = 'Buscando ficha…';
         try {
+          const tipo = item.tipo_obra === 'manga' ? 'manga' : 'anime';
+          // la misma ficha que al autocompletar un formulario; null si AniList falla
+          const ficha = await API.fichaCompleta(item.titulo, tipo);
           const obra = await API.guardarObra({
             nombre: item.titulo,
-            tipo_obra: item.tipo_obra === 'manga' ? 'manga' : 'anime',
+            tipo_obra: tipo,
             progreso_base: 'Pendiente',
           });
           await API.guardarTemporada(obra.id, {
             nombre: item.titulo,
-            genero: item.genero || '',
+            genero: API.traducirGeneros(item.genero),
             episodios: item.episodios || '',
             sinopsis: item.sinopsis || '',
             portada: item.portada || '',
+            ...ficha?.datos, // solo trae campos con valor
+            // guarda el día de AniList sin colocarlo todavía en el calendario
+            ...(ficha?.datos.dia_emision ? { temporada: API.SIN_PLANIFICAR } : {}),
             progreso: 'Pendiente',
           });
           btn.textContent = '✓ Añadido';
-          aviso(`«${item.titulo}» añadido a Pendientes.`);
+          aviso(!ficha ? `«${item.titulo}» añadido, pero AniList no dio su ficha.`
+            : ficha.parcial ? `«${item.titulo}» añadido con la ficha incompleta: revísala.`
+            : `«${item.titulo}» añadido a Pendientes.`, !ficha);
         } catch (err) {
           btn.disabled = false;
           btn.textContent = '+ Añadir a Pendientes';

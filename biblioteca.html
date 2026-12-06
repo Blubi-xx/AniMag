@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AniMag - Biblioteca</title>
-  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/styles.css?v=4">
 </head>
 <body data-seccion="biblioteca">
 
@@ -23,14 +23,17 @@
     <div class="barra">
       <input class="input" id="buscar" type="search" placeholder="Buscar..." aria-label="Buscar">
       <div class="derecha">
-        <select class="select" id="progreso" aria-label="Filtro de progreso"></select>
-        <select class="select" id="plataforma" aria-label="Filtro de plataforma"></select>
         <select class="select" id="orden" aria-label="Orden">
           <option value="cronologico">Cronológico</option>
           <option value="az">A-Z</option>
           <option value="za">Z-A</option>
         </select>
       </div>
+    </div>
+    <div class="filtros">
+      <div id="genero"></div>
+      <div id="anio"></div>
+      <div id="estado"></div>
     </div>
     <p class="suave" id="contador"></p>
     <ul class="lista" id="obras"></ul>
@@ -40,8 +43,9 @@
     </div>
   </main>
 
-  <script src="js/api.js"></script>
+  <script src="js/api.js?v=4"></script>
   <script src="js/ui.js"></script>
-  <script src="js/biblioteca.js"></script>
+  <script src="js/desplegables.js?v=4"></script>
+  <script src="js/biblioteca.js?v=4"></script>
 </body>
 </html>

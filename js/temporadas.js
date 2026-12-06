@@ -4,21 +4,27 @@
   const obra = id && await API.obtenerObra(id);
   if (!obra) {
     $('#titulo').textContent = 'Obra no encontrada';
-    ['#controles', '#temporadas', '#crear'].forEach((s) => { $(s).hidden = true; });
+    ['#controles', '#filtros', '#temporadas', '#crear'].forEach((s) => { $(s).hidden = true; });
     return;
   }
   $('#titulo').textContent = obra.nombre;
   document.title = `Animag - ${obra.nombre}`;
   $('#volver').href = `biblioteca.html?tipo=${obra.tipo_obra}`;
   $('#crear').href = `formulario.html?obra=${encodeURIComponent(obra.id)}`;
-  $('#progreso').innerHTML = '<option value="">Todos</option>' + API.CONSTANTES.PROGRESOS.map((p) => `<option value="${p}">${etiquetaProgreso(p, obra.tipo_obra)}</option>`).join('');
+  const elegido = { tipo: '', estado: '' };
+  const filtro = (id, etiqueta, clave, opciones) => crearDesplegable($(id), {
+    etiqueta, alCambiar: (v) => { elegido[clave] = v; pintar(); },
+  }).poner(opciones);
+  filtro('#tipo', 'Tipo', 'tipo', API.CONSTANTES.TIPOS[obra.tipo_obra].map((x) => ({ valor: x, texto: x })));
+  filtro('#estado', 'Estado', 'estado', ['Viendo', 'Completado', 'Pendiente', 'En pausa', 'Dropeado']
+    .map((p) => ({ valor: p, texto: etiquetaProgreso(p, obra.tipo_obra) })));
 
   const fecha = (t) => (obra.tipo_obra === 'anime' ? t.temporada_emision : t.anio_publicacion) || '';
 
   function pintar() {
     const q = $('#buscar').value.toLowerCase();
-    const p = $('#progreso').value;
-    const lista = obra.temporadas.filter((t) => `${t.nombre} ${t.tipo} ${fecha(t)}`.toLowerCase().includes(q) && (!p || t.progreso === p));
+    const lista = obra.temporadas.filter((t) => `${t.nombre} ${t.tipo} ${fecha(t)}`.toLowerCase().includes(q)
+      && (!elegido.tipo || t.tipo === elegido.tipo) && (!elegido.estado || t.progreso === elegido.estado));
     $('#temporadas').innerHTML = lista.length ? lista.map((t) => `
       <li><a class="fila" href="formulario.html?obra=${encodeURIComponent(obra.id)}&temporada=${encodeURIComponent(t.id)}">
         ${portada(t.portada, t.nombre || obra.nombre, 'cover mini')}
@@ -28,6 +34,5 @@
       : `<li><span class="vacio">${obra.temporadas.length ? 'Nada coincide con el filtro.' : 'Sin formularios.'}</span></li>`;
   }
   $('#buscar').oninput = pintar;
-  $('#progreso').onchange = pintar;
   pintar();
 })();

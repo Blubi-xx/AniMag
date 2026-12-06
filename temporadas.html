@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AniMag - Temporadas</title>
-  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/styles.css?v=4">
 </head>
 <body data-seccion="biblioteca">
 
@@ -13,14 +13,18 @@
     <h1 id="titulo"></h1>
     <div class="barra" id="controles">
       <input class="input" id="buscar" type="search" placeholder="Buscar temporada, película, OVA..." aria-label="Buscar">
-      <div class="derecha"><select class="select" id="progreso" aria-label="Filtro de progreso"></select></div>
+    </div>
+    <div class="filtros" id="filtros">
+      <div id="tipo"></div>
+      <div id="estado"></div>
     </div>
     <ul class="lista" id="temporadas"></ul>
     <div class="acciones fin"><a class="btn primary" id="crear">Crear nuevo formulario</a></div>
   </main>
 
-  <script src="js/api.js"></script>
+  <script src="js/api.js?v=4"></script>
   <script src="js/ui.js"></script>
-  <script src="js/temporadas.js"></script>
+  <script src="js/desplegables.js?v=4"></script>
+  <script src="js/temporadas.js?v=4"></script>
 </body>
 </html>
