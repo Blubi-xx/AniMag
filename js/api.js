@@ -9,13 +9,13 @@
 
    Obra      { id, tipo_obra:'anime'|'manga', nombre, progreso_base,
                creado_en, temporadas:[Temporada] }
-   Temporada { id, nombre, creador, estudio, genero, tipo, temporada,
+   Temporada { id, nombre, creador, estudio, editorial_espana (manga), genero, tipo, temporada,
                episodios, duracion, estado_emision,
                temporada_emision:'Otoño 2026', dia_emision:'Lunes', anio_publicacion,
                episodios_vistos, fecha_inicio_emision:'AAAA-MM-DD' (solo anime),
                sinopsis, progreso, plataformas:[], atributos:{...0-100},
                personajes:[], openings:[], endings:[], momentos,
-               portada, estrellas:0-5 }
+               portada, estrellas:0-5, actualizado_en }
    progreso_base: progreso de una obra que aún no tiene formularios.
    ===================================================================== */
 (function () {
@@ -24,7 +24,7 @@
   const CONSTANTES = Object.freeze({
     PROGRESOS: ['Viendo', 'Pendiente', 'Completado', 'En pausa', 'Dropeado'],
     TIPOS: {
-      anime: ['Anime', 'Película', 'OVA', 'ONA'],
+      anime: ['Anime', 'Película', 'OVA', 'ONA', 'Especial'],
       manga: ['Manga', 'Manhwa', 'Manhua', 'One-shot', 'Novela ligera'],
     },
     ESTADOS_EMISION: ['En emisión', 'Finalizado', 'Próximamente'],
@@ -128,7 +128,8 @@
     const todas = (await obtenerObras()).flatMap((o) => (o.temporadas || []).map((t) => ({
       obra_id: o.id, temporada_id: t.id, tipo_obra: o.tipo_obra, progreso: t.progreso,
       titulo: t.nombre || o.nombre, portada: t.portada,
-      fecha: String(t.completado_en || t.creado_en || o.creado_en || ''),
+      // última vez que se creó o guardó la entrada (el servidor lo anota en cada guardado)
+      fecha: String(t.actualizado_en || t.completado_en || t.creado_en || o.creado_en || ''),
       futura: (comienzoTemporada(t.temporada_emision) ?? 0) > Date.now(),
     })));
     const bloque = (tipo, progreso) => todas.filter((x) => x.tipo_obra === tipo && x.progreso === progreso);
@@ -239,7 +240,7 @@
     }`;
 
   const TIPO_ANILIST = {
-    TV: 'Anime', TV_SHORT: 'Anime', MOVIE: 'Película', OVA: 'OVA', ONA: 'ONA',
+    TV: 'Anime', TV_SHORT: 'Anime', MOVIE: 'Película', OVA: 'OVA', ONA: 'ONA', SPECIAL: 'Especial',
     MANGA: 'Manga', ONE_SHOT: 'One-shot', NOVEL: 'Novela ligera',
   };
   const ESTADO_ANILIST = { FINISHED: 'Finalizado', RELEASING: 'En emisión', NOT_YET_RELEASED: 'Próximamente' };
@@ -478,7 +479,7 @@
       if (!ficha) return null;
 
       if (!parcial) return { datos: await datosDeFicha(ficha, tipoObra), parcial };
-      const tipo = /pel[ií]cula|movie/i.test(todo) ? 'Película' : /\bova\b/i.test(todo) ? 'OVA' : /\bona\b/i.test(todo) ? 'ONA' : '';
+      const tipo = /pel[ií]cula|movie/i.test(todo) ? 'Película' : /\bova\b/i.test(todo) ? 'OVA' : /\bona\b/i.test(todo) ? 'ONA' : /especial|special/i.test(todo) ? 'Especial' : '';
       return { datos: sinVacios({ creador: ficha.creador, estudio: ficha.estudio, genero: ficha.genero, tipo }), parcial };
     } catch (err) {
       console.warn(`[AniList] ${titulo}: ${err.message}`);

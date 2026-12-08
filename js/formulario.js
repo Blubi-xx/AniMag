@@ -22,6 +22,57 @@
   // fichas antiguas de manga que tenían el año en «temporada»
   const anioPublicacion = (d) => d.anio_publicacion || (/^\d{4}$/.test(d.temporada || '') ? d.temporada : '');
 
+  /* Banderas en SVG propio: el emoji de bandera sale como letras («JP», «ES») en Windows */
+  const SVG_BANDERAS = {
+    jp: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 2"><rect width="3" height="2" fill="#fff"/><circle cx="1.5" cy="1" r=".6" fill="#bc002d"/></svg>',
+    es: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 2"><rect width="3" height="2" fill="#aa151b"/><rect y=".5" width="3" height="1" fill="#f1bf00"/></svg>',
+  };
+  const bandera = (pais, nombre) => `<img class="bandera" src="data:image/svg+xml,${encodeURIComponent(SVG_BANDERAS[pais])}" alt="${esc(nombre)}" title="${esc(nombre)}" width="22" height="15">`;
+
+  // Editorial de un manga: la original (Japón) y la de España; solo se muestra la que tenga texto
+  function editorialesVista() {
+    const filas = [['jp', 'Japón', temp.estudio], ['es', 'España', temp.editorial_espana]].filter(([, , v]) => v);
+    return `<div class="field"><span class="etq">${T.estudio}</span>${filas.length
+      ? `<div class="editoriales-vista">${filas.map(([p, n, v]) => `<p class="dato con-bandera">${bandera(p, n)}<span>${esc(v)}</span></p>`).join('')}</div>`
+      : '<p class="dato">—</p>'}</div>`;
+  }
+
+  /* Episodios / capítulos en la vista de lectura, según el progreso */
+  function campoEpisodios() {
+    const total = API.totalEpisodios(temp);
+    const vistos = Math.max(0, Number(temp.episodios_vistos) || 0);
+    const vistosTope = total ? Math.min(vistos, total) : vistos;
+    const etiqueta = `<span class="etq">${T.episodios}</span>`;
+    if (temp.progreso === 'Viendo') {
+      return `<div class="field">${etiqueta}<div class="contador">
+        <input class="input" id="vistos" type="number" min="0" ${total ? `max="${total}"` : ''} step="1" value="${vistosTope}" aria-label="${T.episodios} vistos">
+        <span>/ ${total ?? '?'}</span></div></div>`;
+    }
+    let texto;
+    if (temp.progreso === 'En pausa' || temp.progreso === 'Dropeado') texto = `${vistosTope} / ${total ?? '?'}`;
+    else if (temp.progreso === 'Completado') texto = total ? `${total} / ${total}` : String(vistos);
+    else texto = total ? String(total) : (temp.episodios || '?');
+    return `<div class="field">${etiqueta}<p class="dato">${esc(texto)}</p></div>`;
+  }
+
+  // los cambios del contador se guardan uno tras otro, sin pisarse
+  let colaVistos = Promise.resolve();
+  function guardarVistos(e) {
+    const input = e.currentTarget;
+    const total = API.totalEpisodios(temp);
+    let n = Math.floor(Number(input.value));
+    if (!Number.isFinite(n) || n < 0) n = 0;
+    if (total) n = Math.min(n, total);
+    input.value = n;
+    const completa = Boolean(total) && n >= total;
+    colaVistos = colaVistos.then(async () => {
+      try {
+        temp = await API.guardarTemporada(obra.id, { id: temp.id, episodios_vistos: n, ...(completa ? { progreso: 'Completado' } : {}) });
+        if (completa) { verFicha(); aviso('¡Completado!'); }
+      } catch (err) { aviso(err.message, true); }
+    });
+  }
+
   /* Cambia el formulario a otra obra del índice */
   async function mover(destinoId) {
     const origen = obra;
@@ -63,9 +114,9 @@
           <section class="panel">
             <h1>${esc(nombre)}</h1>
             <div class="campos">
-              ${dato(T.creador, temp.creador)}${dato(T.estudio, temp.estudio)}
+              ${dato(T.creador, temp.creador)}${esAnime ? dato(T.estudio, temp.estudio) : editorialesVista()}
               ${dato('Género', temp.genero)}${dato('Tipo', temp.tipo)}
-              ${dato(T.episodios, temp.episodios)}${dato(T.duracion, temp.duracion)}
+              ${campoEpisodios()}${dato(T.duracion, temp.duracion)}
               ${dato('Estado', etiquetaEstado(temp.estado_emision))}
               ${esAnime ? dato('Temporada de emisión', temp.temporada_emision) + dato('Día de emisión', temp.dia_emision)
                 + dato('Fecha de estreno', temp.fecha_inicio_emision?.split('-').reverse().join('/'))
@@ -84,7 +135,7 @@
                 return `<div class="atributo"><span>${a}</span><div class="medidor"><span style="width:${v}%"></span></div><span>${v}%</span></div>`;
               }).join('')}</div>
               ${LISTAS_NOTA.map(listaVista).join('')}
-              ${dato('Reseña personal', temp.momentos, 'ancho')}
+              ${dato('Notas', temp.momentos, 'ancho')}
             </div>
           </section>
           <div class="acciones">
@@ -94,6 +145,8 @@
         </div>
       </div>`;
     $('#editar').onclick = editarFicha;
+    const contador = $('#vistos');
+    if (contador) contador.onchange = guardarVistos;
     $('#cambiarObra').onclick = async () => {
       const form = await dialogo(`<h2>Cambiar de obra</h2><div class="field"><label for="destino">Obra del índice</label>
         <select class="select" id="destino" name="destino">${opcionesObra()}</select></div>`, 'Mover');
@@ -127,6 +180,12 @@
     const [estacion, anio] = (d.temporada_emision || '').split(' ');
     const otras = (d.plataformas || []).filter((p) => !PLATAFORMAS.includes(p));
 
+    const editorialesEdicion = () => `<div class="field"><span class="etq" id="et-editorial">${T.estudio}</span>
+      <div class="editoriales" role="group" aria-labelledby="et-editorial">
+        <label class="editorial">${bandera('jp', 'Editorial en Japón')}<input class="input" name="estudio" value="${esc(d.estudio)}" placeholder="Japón" aria-label="Editorial en Japón"></label>
+        <label class="editorial">${bandera('es', 'Editorial en España')}<input class="input" name="editorial_espana" value="${esc(d.editorial_espana)}" placeholder="España" aria-label="Editorial en España"></label>
+      </div></div>`;
+
     const listaEdicion = ([k, etq]) => `<div class="field ancho"><label for="n-${k}">${etq}</label>
       <input class="input" id="n-${k}" data-lista="${k}" placeholder="Escribe y presiona Enter"><div class="chips" id="c-${k}"></div></div>`;
 
@@ -150,7 +209,7 @@
                 <input class="input" id="nombre" name="nombre" required value="${esc(d.nombre)}" autocomplete="off"
                   role="combobox" aria-expanded="false" aria-controls="sugerenciasNombre" aria-autocomplete="list">
                 <div class="desplegable" id="sugerenciasNombre" role="listbox" hidden></div></div>
-              ${texto('creador', T.creador)}${texto('estudio', T.estudio)}
+              ${texto('creador', T.creador)}${esAnime ? texto('estudio', T.estudio) : editorialesEdicion()}
               ${texto('genero', 'Género')}${desplegable('tipo', 'Tipo', C.TIPOS[obra.tipo_obra], d.tipo)}
               ${texto('episodios', T.episodios)}${texto('duracion', T.duracion)}
               ${desplegable('estado_emision', 'Estado', C.ESTADOS_EMISION, d.estado_emision)}
@@ -182,7 +241,7 @@
                 return `<div class="atributo"><label for="a${i}">${a}</label><input type="range" id="a${i}" data-atributo="${a}" min="0" max="100" step="5" value="${v}"><output>${v}%</output></div>`;
               }).join('')}</div>
               ${LISTAS_NOTA.map(listaEdicion).join('')}
-              <div class="field ancho"><label for="momentos">Reseña personal</label><textarea class="textarea" id="momentos" name="momentos">${esc(d.momentos)}</textarea></div>
+              <div class="field ancho"><label for="momentos">Notas</label><textarea class="textarea" id="momentos" name="momentos">${esc(d.momentos)}</textarea></div>
             </div>
           </section>
           <div class="acciones">
@@ -253,6 +312,7 @@
       };
       ['nombre', 'creador', 'estudio', 'genero', 'tipo', 'episodios', 'duracion', 'estado_emision', 'sinopsis', 'progreso', 'momentos']
         .forEach((n) => { datos[n] = v(n); });
+      if (!esAnime) datos.editorial_espana = v('editorial_espana');
       if (esAnime) {
         // un «Pendiente» con el día puesto por AniList no se planifica solo en el calendario
         if (datos.progreso === 'Pendiente' && form.dataset.diaAuto) datos.temporada = API.SIN_PLANIFICAR;

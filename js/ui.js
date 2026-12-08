@@ -13,7 +13,7 @@
   const insignia = (p, tipo) => `<span class="badge ${claseProgreso(p)}">${esc(etiquetaProgreso(p, tipo))}</span>`;
 
   function portada(src, titulo, clase = 'cover') {
-    if (src) return `<div class="${clase}"><img src="${esc(src)}" alt="Portada de ${esc(titulo)}" loading="lazy"></div>`;
+    if (src) return `<div class="${clase}"><img src="${esc(src)}" alt="Portada de ${esc(titulo)}" loading="lazy" decoding="async"></div>`;
     const inicial = esc((String(titulo || '?').replace(/^Ejemplo:\s*/, '')[0] || '?').toUpperCase());
     const tono = [...String(titulo)].reduce((n, c) => n + c.charCodeAt(0), 0) % 360;
     return `<div class="${clase} cover-vacia" style="--tono:${tono}" aria-hidden="true"><span>${inicial}</span></div>`;
@@ -45,7 +45,7 @@
     const h = document.createElement('header');
     h.className = 'cabecera';
     h.innerHTML = `
-      <a class="marca" href="index.html"><img src="Images/logo.png" alt=""><span>AniMag</span></a>
+      <a class="marca" href="index.html"><img src="Images/logo.png" alt="" loading="lazy"><span>AniMag</span></a>
       <nav aria-label="Principal">${enlaces.map(([id, url, txt]) =>
         `<a href="${url}" ${id === activa ? 'class="activa" aria-current="page"' : ''}>${txt}</a>`).join('')}</nav>`;
     const logo = $('img', h);

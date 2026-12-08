@@ -253,3 +253,14 @@ a.cifra:hover { transform: translateY(-3px); background: var(--panel-2); }
 
 /* ---- botón de apagar servidor: rojo discreto al pasar el ratón ---- */
 .btn.ghost.apagar:hover, .btn.ghost.apagar:focus-visible { background: rgba(220,38,38,.14); border-color: rgba(248,113,113,.45); color: #fca5a5; filter: none; }
+
+/* ---- doble editorial de manga (Japón / España) y contador de capítulos ---- */
+.editoriales { display: flex; gap: 8px; }
+.editorial { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.bandera { width: 22px; height: 15px; flex: none; border-radius: 2px; box-shadow: 0 0 0 1px rgba(255,255,255,.15); }
+.dato.con-bandera { display: flex; align-items: center; gap: 8px; }
+.editoriales-vista { display: grid; gap: 4px; }
+.contador { display: flex; align-items: center; gap: 8px; }
+.contador .input { width: 76px; padding: 4px 8px; }
+.contador span { color: var(--suave); }
+@media (max-width: 520px) { .editoriales { flex-direction: column; } }

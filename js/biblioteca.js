@@ -59,7 +59,7 @@
         <a class="fila" href="temporadas.html?obra=${encodeURIComponent(o.id)}">
           <span class="num">${numeros.get(o.id)}</span>
           ${portada(miniatura(o), o.nombre, 'cover mini')}
-          <span class="titulo">${esc(o.nombre)}<small>${o.temporadas.length ? `${o.temporadas.length} formulario(s)` : 'Sin formulario'}</small></span>
+          <span class="titulo">${esc(o.nombre)}<small>${o.temporadas.length ? `${o.temporadas.length} entrada(s)` : 'Sin entradas'}</small></span>
           <span>${progresosDe(o).map((p) => insignia(p, o.tipo_obra)).join(' ')}</span>
         </a>
         ${estado.eliminando ? `<button class="quitar" data-id="${esc(o.id)}" aria-label="Eliminar ${esc(o.nombre)}">✖</button>` : ''}
@@ -87,7 +87,7 @@
     const id = e.target.closest('.quitar')?.dataset.id;
     if (!id) return;
     const o = obras.find((x) => x.id === id);
-    if (!await confirmar(`¿Eliminar «${o.nombre}» y sus ${o.temporadas.length} formulario(s)?`)) return;
+    if (!await confirmar(`¿Eliminar «${o.nombre}» y sus ${o.temporadas.length} entrada(s)?`)) return;
     await API.eliminarObra(id);
     await recargar();
   };
@@ -106,11 +106,19 @@
     } catch (err) { aviso(err.message, true); }
   };
 
-  $('#exportar').onclick = async () => {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(await API.exportarDatos(), null, 2)], { type: 'application/json' }));
-    const a = Object.assign(document.createElement('a'), { href: url, download: 'animag_copia.json' });
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  $('#exportar').onclick = async (e) => {
+    const boton = e.currentTarget;
+    boton.disabled = true;
+    aviso('Preparando la copia con las portadas…');
+    try {
+      // el servidor incluye cada portada local en base64 dentro de su entrada
+      const url = URL.createObjectURL(new Blob([JSON.stringify(await API.exportarDatos())], { type: 'application/json' }));
+      const a = Object.assign(document.createElement('a'), { href: url, download: 'animag_copia.json' });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      aviso('Copia exportada con las portadas incluidas.');
+    } catch (err) { aviso('No se pudo exportar: ' + err.message, true); }
+    finally { boton.disabled = false; }
   };
   $('#apagarServidor').onclick = async (e) => {
     const boton = e.currentTarget;
@@ -133,7 +141,7 @@
     try {
       await API.importarDatos(JSON.parse(await archivo.text()));
       await recargar();
-      aviso('Importación completada.');
+      aviso('Importación completada (portadas restauradas).');
     } catch (err) { aviso('No se pudo importar: ' + err.message, true); }
   };
 

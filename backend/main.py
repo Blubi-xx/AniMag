@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import binascii
 import calendar
 import re
 import subprocess
@@ -48,6 +50,7 @@ class TemporadaIn(BaseModel):
     nombre: Optional[str] = None
     creador: Optional[str] = None
     estudio: Optional[str] = None
+    editorial_espana: Optional[str] = None
     genero: Optional[str] = None
     tipo: Optional[str] = None
     temporada: Optional[str] = None
@@ -144,14 +147,56 @@ async def api_subir_portada(archivo: UploadFile = File(...)):
     return {"url": f"/uploads/{nombre_archivo}"}
 
 
+_RE_NOMBRE_PORTADA = re.compile(r"^[A-Za-z0-9_-]+\.(?:jpe?g|png|webp|gif)$", re.I)
+
+
 @app.get("/api/exportar")
 def api_exportar():
-    return {"version": 1, "obras": db.obtener_obras()}
+    obras = db.obtener_obras()
+    for obra in obras:
+        for t in obra["temporadas"]:
+            portada = t.get("portada") or ""
+            if not portada.startswith("/uploads/"):
+                continue
+            nombre = portada.rsplit("/", 1)[-1]
+            archivo = UPLOADS_DIR / nombre
+            if _RE_NOMBRE_PORTADA.match(nombre) and archivo.is_file():
+                # la imagen viaja dentro de la copia, en base64, junto a su entrada
+                t["portada_archivo"] = {
+                    "nombre": nombre,
+                    "base64": base64.b64encode(archivo.read_bytes()).decode("ascii"),
+                }
+    return {"version": 2, "obras": obras}
+
+
+def _restaurar_portadas(payload: dict):
+    """Vuelve a escribir en uploads/ las imágenes de una copia exportada."""
+    for obra in payload.get("obras", []):
+        if not isinstance(obra, dict):
+            continue
+        for t in obra.get("temporadas") or []:
+            if not isinstance(t, dict):
+                continue
+            imagen = t.pop("portada_archivo", None)
+            if not isinstance(imagen, dict):
+                continue
+            nombre = str(imagen.get("nombre") or "")
+            if not _RE_NOMBRE_PORTADA.match(nombre):  # solo nombres simples: nada de rutas
+                continue
+            try:
+                datos = base64.b64decode(imagen.get("base64") or "", validate=True)
+            except (binascii.Error, ValueError):
+                continue
+            if datos:
+                (UPLOADS_DIR / nombre).write_bytes(datos)
+                t["portada"] = f"/uploads/{nombre}"
 
 
 @app.post("/api/importar")
 def api_importar(payload: dict):
     try:
+        if isinstance(payload.get("obras"), list):
+            _restaurar_portadas(payload)
         db.importar_json(payload)
         return {"ok": True}
     except ValueError as e:

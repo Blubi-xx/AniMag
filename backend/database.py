@@ -62,10 +62,17 @@ def init_db():
                 momentos TEXT DEFAULT '',
                 portada TEXT DEFAULT '',
                 estrellas REAL DEFAULT 0,
+                editorial_espana TEXT DEFAULT '',
+                actualizado_en TEXT DEFAULT '',
                 FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE
             );
             """
         )
+        # bases de datos creadas antes de estas columnas
+        existentes = {fila["name"] for fila in conn.execute("PRAGMA table_info(temporadas)")}
+        for columna in ("editorial_espana", "actualizado_en"):
+            if columna not in existentes:
+                conn.execute(f"ALTER TABLE temporadas ADD COLUMN {columna} TEXT DEFAULT ''")
 
 
 def _nuevo_id():
@@ -155,7 +162,8 @@ def eliminar_obra(obra_id):
         conn.execute("DELETE FROM obras WHERE id = ?", (obra_id,))
 
 
-def guardar_temporada(obra_id, datos):
+def guardar_temporada(obra_id, datos, conservar_fecha=False):
+    # conservar_fecha: al importar una copia se respeta la fecha que traía cada entrada
     with get_connection() as conn:
         obra = conn.execute("SELECT id FROM obras WHERE id = ?", (obra_id,)).fetchone()
         if not obra:
@@ -197,6 +205,8 @@ def guardar_temporada(obra_id, datos):
             d.get("momentos", ""),
             d.get("portada", ""),
             float(d.get("estrellas", 0) or 0),
+            d.get("editorial_espana", "") or "",
+            (d.get("actualizado_en") if conservar_fecha else None) or datetime.utcnow().isoformat(),
         )
 
         if previa:
@@ -207,7 +217,7 @@ def guardar_temporada(obra_id, datos):
                     temporada=?, episodios=?, episodios_vistos=?, duracion=?, estado_emision=?,
                     temporada_emision=?, dia_emision=?, fecha_inicio_emision=?, anio_publicacion=?,
                     sinopsis=?, progreso=?, plataformas=?, atributos=?, personajes=?, openings=?,
-                    endings=?, momentos=?, portada=?, estrellas=?
+                    endings=?, momentos=?, portada=?, estrellas=?, editorial_espana=?, actualizado_en=?
                 WHERE id=?
                 """,
                 (*campos, temp_id),
@@ -221,8 +231,8 @@ def guardar_temporada(obra_id, datos):
                     temporada, episodios, episodios_vistos, duracion, estado_emision,
                     temporada_emision, dia_emision, fecha_inicio_emision, anio_publicacion,
                     sinopsis, progreso, plataformas, atributos, personajes, openings,
-                    endings, momentos, portada, estrellas
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    endings, momentos, portada, estrellas, editorial_espana, actualizado_en
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (temp_id, *campos),
             )
@@ -272,4 +282,4 @@ def importar_json(data):
             }
         )
         for t in o.get("temporadas", []):
-            guardar_temporada(obra_guardada["id"], t)
+            guardar_temporada(obra_guardada["id"], t, conservar_fecha=True)

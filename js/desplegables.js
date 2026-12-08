@@ -16,7 +16,7 @@
     let valor = '';
 
     const marcar = () => {
-      caja.querySelector('strong').textContent = opciones.find((o) => o.valor === valor)?.texto || 'Seleccionar';
+      caja.querySelector('strong').textContent = opciones.find((o) => o.valor === valor)?.texto || 'Todos';
       lista.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.valor === valor)));
     };
     const cerrar = () => { lista.hidden = true; boton.setAttribute('aria-expanded', 'false'); abiertos.delete(cerrar); };
@@ -56,7 +56,7 @@
     return {
       /* opciones: [{ valor, texto }]; devuelve el valor que queda elegido */
       poner(nuevas, elegido = valor) {
-        opciones = [{ valor: '', texto: 'Seleccionar' }, ...nuevas];
+        opciones = [{ valor: '', texto: 'Todos' }, ...nuevas];
         valor = opciones.some((o) => o.valor === elegido) ? elegido : '';
         lista.innerHTML = opciones.map((o) => `<button type="button" role="option" data-valor="${esc(o.valor)}">${esc(o.texto)}</button>`).join('');
         marcar();
