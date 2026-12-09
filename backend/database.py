@@ -64,15 +64,29 @@ def init_db():
                 estrellas REAL DEFAULT 0,
                 editorial_espana TEXT DEFAULT '',
                 actualizado_en TEXT DEFAULT '',
+                tomos TEXT DEFAULT '',
+                tomos_leidos INTEGER DEFAULT 0,
                 FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE
             );
             """
         )
         # bases de datos creadas antes de estas columnas
         existentes = {fila["name"] for fila in conn.execute("PRAGMA table_info(temporadas)")}
-        for columna in ("editorial_espana", "actualizado_en"):
+        nuevas = {
+            "editorial_espana": "TEXT DEFAULT ''",
+            "actualizado_en": "TEXT DEFAULT ''",
+            "tomos": "TEXT DEFAULT ''",
+            "tomos_leidos": "INTEGER DEFAULT 0",
+        }
+        for columna, definicion in nuevas.items():
             if columna not in existentes:
-                conn.execute(f"ALTER TABLE temporadas ADD COLUMN {columna} TEXT DEFAULT ''")
+                conn.execute(f"ALTER TABLE temporadas ADD COLUMN {columna} {definicion}")
+                if columna == "tomos":
+                    # hasta ahora el total de tomos de un manga se guardaba en «duracion»: se copia una sola vez
+                    conn.execute(
+                        "UPDATE temporadas SET tomos = duracion WHERE duracion != '' "
+                        "AND obra_id IN (SELECT id FROM obras WHERE tipo_obra = 'manga')"
+                    )
 
 
 def _nuevo_id():
@@ -87,6 +101,7 @@ def _fila_a_temporada(row):
     d["openings"] = json.loads(d["openings"] or "[]")
     d["endings"] = json.loads(d["endings"] or "[]")
     d["episodios_vistos"] = int(d.get("episodios_vistos") or 0)
+    d["tomos_leidos"] = int(d.get("tomos_leidos") or 0)
     d["estrellas"] = float(d.get("estrellas") or 0)
     return d
 
@@ -207,6 +222,8 @@ def guardar_temporada(obra_id, datos, conservar_fecha=False):
             float(d.get("estrellas", 0) or 0),
             d.get("editorial_espana", "") or "",
             (d.get("actualizado_en") if conservar_fecha else None) or datetime.utcnow().isoformat(),
+            str(d.get("tomos", "") or ""),
+            int(d.get("tomos_leidos", 0) or 0),
         )
 
         if previa:
@@ -217,7 +234,7 @@ def guardar_temporada(obra_id, datos, conservar_fecha=False):
                     temporada=?, episodios=?, episodios_vistos=?, duracion=?, estado_emision=?,
                     temporada_emision=?, dia_emision=?, fecha_inicio_emision=?, anio_publicacion=?,
                     sinopsis=?, progreso=?, plataformas=?, atributos=?, personajes=?, openings=?,
-                    endings=?, momentos=?, portada=?, estrellas=?, editorial_espana=?, actualizado_en=?
+                    endings=?, momentos=?, portada=?, estrellas=?, editorial_espana=?, actualizado_en=?, tomos=?, tomos_leidos=?
                 WHERE id=?
                 """,
                 (*campos, temp_id),
@@ -231,8 +248,8 @@ def guardar_temporada(obra_id, datos, conservar_fecha=False):
                     temporada, episodios, episodios_vistos, duracion, estado_emision,
                     temporada_emision, dia_emision, fecha_inicio_emision, anio_publicacion,
                     sinopsis, progreso, plataformas, atributos, personajes, openings,
-                    endings, momentos, portada, estrellas, editorial_espana, actualizado_en
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    endings, momentos, portada, estrellas, editorial_espana, actualizado_en, tomos, tomos_leidos
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (temp_id, *campos),
             )
@@ -282,4 +299,6 @@ def importar_json(data):
             }
         )
         for t in o.get("temporadas", []):
+            if obra_guardada["tipo_obra"] == "manga" and "tomos" not in t and t.get("duracion"):
+                t = {**t, "tomos": t["duracion"]}  # copias antiguas: el total de tomos iba en «duracion»
             guardar_temporada(obra_guardada["id"], t, conservar_fecha=True)

@@ -12,7 +12,7 @@
    Temporada { id, nombre, creador, estudio, editorial_espana (manga), genero, tipo, temporada,
                episodios, duracion, estado_emision,
                temporada_emision:'Otoño 2026', dia_emision:'Lunes', anio_publicacion,
-               episodios_vistos, fecha_inicio_emision:'AAAA-MM-DD' (solo anime),
+               episodios_vistos, tomos (manga), tomos_leidos, fecha_inicio_emision:'AAAA-MM-DD' (solo anime),
                sinopsis, progreso, plataformas:[], atributos:{...0-100},
                personajes:[], openings:[], endings:[], momentos,
                portada, estrellas:0-5, actualizado_en }
@@ -213,6 +213,10 @@
     const n = Number(t?.episodios);
     return Number.isInteger(n) && n > 0 ? n : null;
   }
+  function totalTomos(t) {
+    const n = Number(t?.tomos);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  }
 
   /* ---- AniList (GraphQL público, sin clave). Límite aproximado: 30 peticiones/min ---- */
   // la URL va partida para que no se recorte al copiar y pegar
@@ -227,7 +231,7 @@
           title { romaji english }
           format status season seasonYear
           startDate { year month day }
-          episodes chapters duration
+          episodes chapters volumes duration
           nextAiringEpisode { airingAt }
           staff(sort: [RELEVANCE], perPage: 10) { edges { role node { name { full } } } }
           studios { edges { isMain node { name } } }
@@ -333,6 +337,7 @@
             ? ESTACION_ANILIST[m.season] || (mes ? estaciones[Math.floor((mes - 1) / 3)] : '')
             : '',
           episodios: String((type === 'ANIME' ? m.episodes : m.chapters) || ''),
+          tomos: type === 'MANGA' ? String(m.volumes || '') : '',
           titulos,
           estudio: estudioDe(m, type),
           genero: traducirGeneros((m.genres || []).join(', ')),
@@ -446,7 +451,7 @@
     return sinVacios({
       creador: ficha.creador, estudio: ficha.estudio, genero: ficha.genero, sinopsis, portada,
       tipo: ficha.tipo, episodios: ficha.episodios, duracion: ficha.duracion, estado_emision: ficha.estado_emision,
-      ...(tipoObra === 'manga' ? { anio_publicacion: ficha.anio } : {
+      ...(tipoObra === 'manga' ? { anio_publicacion: ficha.anio, tomos: ficha.tomos } : {
         temporada_emision: ficha.estacion && ficha.anio ? `${ficha.estacion} ${ficha.anio}` : '',
         fecha_inicio_emision: ficha.fecha_inicio_emision, dia_emision: ficha.dia_emision,
       }),
@@ -517,6 +522,7 @@
     importarPortada,
     capituloOficial,
     totalEpisodios,
+    totalTomos,
     obtenerObras,
     obtenerObra,
     guardarObra,

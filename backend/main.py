@@ -57,6 +57,8 @@ class TemporadaIn(BaseModel):
     episodios: Optional[str] = None
     episodios_vistos: Optional[int] = None
     duracion: Optional[str] = None
+    tomos: Optional[str] = None
+    tomos_leidos: Optional[int] = None
     estado_emision: Optional[str] = None
     temporada_emision: Optional[str] = None
     dia_emision: Optional[str] = None

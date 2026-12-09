@@ -8,6 +8,7 @@
     texto: '', progreso: PROGRESOS.includes(params.get('progreso')) ? params.get('progreso') : '', orden: 'cronologico', genero: '', anio: '', eliminando: false,
   };
   let obras = [];
+  const desplegadas = new Set(); // obras con todas sus etiquetas de estado a la vista
 
   const actualizarUrl = () => history.replaceState(null, '',
     `?tipo=${estado.tipo}${estado.progreso ? `&progreso=${encodeURIComponent(estado.progreso)}` : ''}`);
@@ -44,6 +45,18 @@
 
   const progresosDe = (o) => o.temporadas.length ? [...new Set(o.temporadas.map((t) => t.progreso))] : [o.progreso_base];
 
+  // un estado se ve siempre; el resto cuelga de un «N+» que los muestra u oculta
+  function estadosHtml(o) {
+    const todos = progresosDe(o);
+    // sin estados extra, un hueco invisible reserva el sitio del «N+» para que todos los badges queden en columna
+    if (todos.length === 1) return `<span class="estados" style="display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">${insignia(todos[0], o.tipo_obra)}<span class="mas-estados" style="display:inline-block;flex:none;width:34px;text-align:center" aria-hidden="true"></span></span>`;
+    const abierta = desplegadas.has(o.id);
+    const visibles = abierta ? todos : todos.slice(0, 1);
+    return `<span class="estados" style="display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">${visibles.map((p) => insignia(p, o.tipo_obra)).join('')}
+      <button type="button" class="mas-estados" style="display:inline-block;flex:none;width:34px;text-align:center" data-id="${esc(o.id)}" aria-expanded="${abierta}"
+        aria-label="${abierta ? 'Ocultar' : 'Mostrar'} los demás estados">${abierta ? '−' : `${todos.length - 1}+`}</button></span>`;
+  }
+
   function pintar() {
     document.querySelectorAll('#tipos button').forEach((b) => b.classList.toggle('activo', b.dataset.tipo === estado.tipo));
     const q = estado.texto.toLowerCase();
@@ -60,7 +73,7 @@
           <span class="num">${numeros.get(o.id)}</span>
           ${portada(miniatura(o), o.nombre, 'cover mini')}
           <span class="titulo">${esc(o.nombre)}<small>${o.temporadas.length ? `${o.temporadas.length} entrada(s)` : 'Sin entradas'}</small></span>
-          <span>${progresosDe(o).map((p) => insignia(p, o.tipo_obra)).join(' ')}</span>
+          ${estadosHtml(o)}
         </a>
         ${estado.eliminando ? `<button class="quitar" data-id="${esc(o.id)}" aria-label="Eliminar ${esc(o.nombre)}">✖</button>` : ''}
       </li>`).join('') : '<li><span class="vacio">No hay obras que coincidan.</span></li>';
@@ -84,6 +97,16 @@
     pintar();
   };
   $('#obras').onclick = async (e) => {
+    const mas = e.target.closest('button.mas-estados');
+    if (mas) { // no abre la obra
+      e.preventDefault();
+      e.stopPropagation();
+      const id = mas.dataset.id;
+      if (!desplegadas.delete(id)) desplegadas.add(id);
+      pintar();
+      $(`.mas-estados[data-id="${CSS.escape(id)}"]`)?.focus();
+      return;
+    }
     const id = e.target.closest('.quitar')?.dataset.id;
     if (!id) return;
     const o = obras.find((x) => x.id === id);

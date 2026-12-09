@@ -37,37 +37,44 @@
       : '<p class="dato">—</p>'}</div>`;
   }
 
-  /* Episodios / capítulos en la vista de lectura, según el progreso */
-  function campoEpisodios() {
-    const total = API.totalEpisodios(temp);
-    const vistos = Math.max(0, Number(temp.episodios_vistos) || 0);
-    const vistosTope = total ? Math.min(vistos, total) : vistos;
-    const etiqueta = `<span class="etq">${T.episodios}</span>`;
+  /* Contador en la vista de lectura, según el progreso. Sirve para episodios/capítulos y para tomos:
+     campo = dónde se guarda lo visto; campoTotal = dónde se guarda el total */
+  const TOTALES = { episodios_vistos: () => API.totalEpisodios(temp), tomos_leidos: () => API.totalTomos(temp) };
+  function campoContador(etq, campo, campoTotal) {
+    const total = TOTALES[campo]();
+    const hechos = Math.max(0, Number(temp[campo]) || 0);
+    const hechosTope = total ? Math.min(hechos, total) : hechos;
+    const etiqueta = `<span class="etq">${etq}</span>`;
     if (temp.progreso === 'Viendo') {
       return `<div class="field">${etiqueta}<div class="contador">
-        <input class="input" id="vistos" type="number" min="0" ${total ? `max="${total}"` : ''} step="1" value="${vistosTope}" aria-label="${T.episodios} vistos">
+        <input class="input" type="number" min="0" ${total ? `max="${total}"` : ''} step="1" value="${hechosTope}" data-campo="${campo}"
+          aria-label="${etq} ${esAnime ? 'vistos' : 'leídos'}">
         <span>/ ${total ?? '?'}</span></div></div>`;
     }
     let texto;
-    if (temp.progreso === 'En pausa' || temp.progreso === 'Dropeado') texto = `${vistosTope} / ${total ?? '?'}`;
-    else if (temp.progreso === 'Completado') texto = total ? `${total} / ${total}` : String(vistos);
-    else texto = total ? String(total) : (temp.episodios || '?');
+    if (temp.progreso === 'En pausa' || temp.progreso === 'Dropeado') texto = `${hechosTope} / ${total ?? '?'}`;
+    else if (temp.progreso === 'Completado') texto = total ? `${total} / ${total}` : String(hechos);
+    else texto = total ? String(total) : (temp[campoTotal] || '?');
     return `<div class="field">${etiqueta}<p class="dato">${esc(texto)}</p></div>`;
   }
+  const campoEpisodios = () => campoContador(T.episodios, 'episodios_vistos', 'episodios');
+  const campoTomos = () => campoContador('Tomos', 'tomos_leidos', 'tomos');
 
-  // los cambios del contador se guardan uno tras otro, sin pisarse
+  // los cambios de los contadores se guardan uno tras otro, sin pisarse
   let colaVistos = Promise.resolve();
-  function guardarVistos(e) {
+  function guardarContador(e) {
     const input = e.currentTarget;
-    const total = API.totalEpisodios(temp);
+    const campo = input.dataset.campo;
+    const total = TOTALES[campo]();
     let n = Math.floor(Number(input.value));
     if (!Number.isFinite(n) || n < 0) n = 0;
     if (total) n = Math.min(n, total);
     input.value = n;
+    // llegar al total de capítulos o al de tomos completa la obra
     const completa = Boolean(total) && n >= total;
     colaVistos = colaVistos.then(async () => {
       try {
-        temp = await API.guardarTemporada(obra.id, { id: temp.id, episodios_vistos: n, ...(completa ? { progreso: 'Completado' } : {}) });
+        temp = await API.guardarTemporada(obra.id, { id: temp.id, [campo]: n, ...(completa ? { progreso: 'Completado' } : {}) });
         if (completa) { verFicha(); aviso('¡Completado!'); }
       } catch (err) { aviso(err.message, true); }
     });
@@ -116,7 +123,7 @@
             <div class="campos">
               ${dato(T.creador, temp.creador)}${esAnime ? dato(T.estudio, temp.estudio) : editorialesVista()}
               ${dato('Género', temp.genero)}${dato('Tipo', temp.tipo)}
-              ${campoEpisodios()}${dato(T.duracion, temp.duracion)}
+              ${campoEpisodios()}${esAnime ? dato(T.duracion, temp.duracion) : campoTomos()}
               ${dato('Estado', etiquetaEstado(temp.estado_emision))}
               ${esAnime ? dato('Temporada de emisión', temp.temporada_emision) + dato('Día de emisión', temp.dia_emision)
                 + dato('Fecha de estreno', temp.fecha_inicio_emision?.split('-').reverse().join('/'))
@@ -145,8 +152,7 @@
         </div>
       </div>`;
     $('#editar').onclick = editarFicha;
-    const contador = $('#vistos');
-    if (contador) contador.onchange = guardarVistos;
+    caja.querySelectorAll('.contador input').forEach((i) => { i.onchange = guardarContador; });
     $('#cambiarObra').onclick = async () => {
       const form = await dialogo(`<h2>Cambiar de obra</h2><div class="field"><label for="destino">Obra del índice</label>
         <select class="select" id="destino" name="destino">${opcionesObra()}</select></div>`, 'Mover');
@@ -211,7 +217,7 @@
                 <div class="desplegable" id="sugerenciasNombre" role="listbox" hidden></div></div>
               ${texto('creador', T.creador)}${esAnime ? texto('estudio', T.estudio) : editorialesEdicion()}
               ${texto('genero', 'Género')}${desplegable('tipo', 'Tipo', C.TIPOS[obra.tipo_obra], d.tipo)}
-              ${texto('episodios', T.episodios)}${texto('duracion', T.duracion)}
+              ${texto('episodios', T.episodios)}${esAnime ? texto('duracion', T.duracion) : texto('tomos', T.duracion)}
               ${desplegable('estado_emision', 'Estado', C.ESTADOS_EMISION, d.estado_emision)}
               ${esAnime ? `<div class="field"><label for="estacion">Temporada de emisión</label>
                 <div style="display:flex;gap:8px">
@@ -310,9 +316,10 @@
         atributos: Object.fromEntries([...form.querySelectorAll('[data-atributo]')].map((r) => [r.dataset.atributo, Number(r.value)])),
         ...listas,
       };
-      ['nombre', 'creador', 'estudio', 'genero', 'tipo', 'episodios', 'duracion', 'estado_emision', 'sinopsis', 'progreso', 'momentos']
+      ['nombre', 'creador', 'estudio', 'genero', 'tipo', 'episodios', 'estado_emision', 'sinopsis', 'progreso', 'momentos']
         .forEach((n) => { datos[n] = v(n); });
-      if (!esAnime) datos.editorial_espana = v('editorial_espana');
+      if (esAnime) datos.duracion = v('duracion');
+      else { datos.editorial_espana = v('editorial_espana'); datos.tomos = v('tomos'); }
       if (esAnime) {
         // un «Pendiente» con el día puesto por AniList no se planifica solo en el calendario
         if (datos.progreso === 'Pendiente' && form.dataset.diaAuto) datos.temporada = API.SIN_PLANIFICAR;
@@ -376,7 +383,7 @@
       if (s.titulo.toLowerCase().startsWith(campo.value.trim().toLowerCase())) campo.value = s.titulo;
       const rellenar = (n, valor) => { const el = form.elements[n]; if (el && valor && ['', '?'].includes(el.value.trim())) el.value = valor; };
       if (s.dia_emision && form.elements.dia_emision?.value === '') form.dataset.diaAuto = '1';
-      ['creador', 'estudio', 'genero', 'tipo', 'episodios', 'duracion', 'estado_emision',
+      ['creador', 'estudio', 'genero', 'tipo', 'episodios', 'tomos', 'duracion', 'estado_emision',
         'fecha_inicio_emision', 'dia_emision'].forEach((n) => rellenar(n, s[n]));
       if (!esAnime) rellenar('anio_publicacion', s.anio);
       else if (!form.elements.estacion.value && !form.elements.anio.value && s.estacion && s.anio) {
