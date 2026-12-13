@@ -1,0 +1,578 @@
+"""Búsqueda de vídeo/audio de openings y endings.
+
+1) AnimeThemes (API gratuita, vídeos limpios .webm y audio .ogg).
+2) Si el anime es muy reciente o de nicho y no aparece, respaldo en YouTube para
+   devolver un youtube_id que se reproduce embebido.
+
+Todo es tolerante a fallos: cualquier error de red de una fuente pasa a la siguiente.
+Opcional: define la variable de entorno YOUTUBE_API_KEY para usar la API oficial de YouTube
+en lugar de leer la página de resultados (más estable).
+"""
+import asyncio
+import difflib
+import json
+import os
+import re
+import time
+import unicodedata
+
+ANIMETHEMES = "https://api.animethemes.moe"
+INCLUDE_ANIMETHEMES = (
+    "animesynonyms,animethemes.song.artists,"
+    "animethemes.animethemeentries.videos.audio"
+)
+YOUTUBE_RESULTADOS = "https://www.youtube.com/results"
+YOUTUBE_API = "https://www.googleapis.com/youtube/v3/search"
+UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AniMag/1.0", "Accept-Language": "es,en;q=0.8"}
+
+_CACHE: dict = {}
+_TTL = 6 * 3600
+
+
+# ---------------------------------------------------------------- texto
+def _norm(s) -> str:
+    s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode()
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", s.lower())).strip()
+
+
+def _sim(a, b) -> float:
+    a, b = _norm(a), _norm(b)
+    if not a or not b:
+        return 0.0
+    ta, tb = set(a.split()), set(b.split())
+    contenido = 0.9 if (ta <= tb or tb <= ta) and min(len(ta), len(tb)) >= 1 else 0.0
+    return max(difflib.SequenceMatcher(None, a, b).ratio(), contenido)
+
+
+_RE_TEMPORADA = re.compile(
+    r"(?:\b(?:T|S)[-\s]?\d{1,2}|\b(?:temporada|season)\s*\d{1,2}|\b\d(?:st|nd|rd|th)\s+season)\b", re.I)
+
+
+def anime_base(nombre: str) -> str:
+    """Nombre sin paréntesis ni marcas de temporada («Kimetsu no Yaiba T2» → «Kimetsu no Yaiba»)."""
+    s = re.sub(r"\([^)]*\)", " ", nombre or "")
+    s = _RE_TEMPORADA.sub(" ", s)
+    return re.sub(r"\s+", " ", s).strip() or (nombre or "").strip()
+
+
+_RE_NUM_TEMA = re.compile(r"\b(?:op|ed|opening|ending)\s*#?\s*(\d{1,2})\b", re.I)
+_RE_PREFIJO = re.compile(r"^\s*(?:(?:op|ed|opening|ending)\s*#?\s*\d{0,2}|\d{1,2})\s*[:.\-–—)]\s*", re.I)
+
+
+def partes_tema(tema: str):
+    """(número indicado o None, [textos candidatos a ser el título de la canción])"""
+    m = _RE_NUM_TEMA.search(tema or "")
+    numero = int(m.group(1)) if m else None
+    limpio = _RE_PREFIJO.sub("", tema or "")
+    limpio = _RE_NUM_TEMA.sub(" ", limpio)
+    trozos = [limpio] + re.split(r"\s+[-–—]\s+|\s+by\s+|[()\[\]「」『』]|\s*/\s*", limpio)
+    vistos, salida = set(), []
+    for t in trozos:
+        t = t.strip(" \"'“”:")
+        if t and _norm(t) not in vistos:
+            vistos.add(_norm(t))
+            salida.append(t)
+    return numero, salida
+
+
+# ---------------------------------------------------------------- AnimeThemes
+def _puntuar_video(v: dict) -> float:
+    pts = 0.0
+    if v.get("nc"):
+        pts += 4  # sin créditos: el vídeo «limpio»
+    pts += min(int(v.get("resolution") or 0), 1080) / 1080 * 2
+    pts += {"BD": 1.5, "WEB": 1.0, "DVD": 0.5}.get(str(v.get("source") or "").upper(), 0)
+    if str(v.get("overlap") or "None").lower() == "none":
+        pts += 2  # sin imágenes del episodio por encima
+    if not v.get("subbed") and not v.get("lyrics"):
+        pts += 1
+    return pts
+
+
+def elegir_video(theme: dict):
+    videos = [v for e in theme.get("animethemeentries") or [] for v in e.get("videos") or [] if v.get("link")]
+    return max(videos, key=_puntuar_video) if videos else None
+
+
+def _secuencia(theme: dict) -> int:
+    return int(theme.get("sequence") or 1)
+
+
+def mejor_tema(themes: list, tema: str, n):
+    """Tema que mejor encaja con lo que escribió el usuario → (tema, puntuación)."""
+    numero, textos = partes_tema(tema)
+    numero = numero or n
+    mejor, mejor_p = None, -1.0
+    for th in themes:
+        song = th.get("song") or {}
+        titulos = [song.get("title"), song.get("title_native")]
+        artistas = [a.get("name") for a in song.get("artists") or []]
+        p = max((_sim(t, x) for t in textos for x in titulos if x), default=0.0)
+        p += 0.15 * max((_sim(t, a) for t in textos for a in artistas if a), default=0.0)
+        if numero and _secuencia(th) == numero:
+            p += 0.3 if p >= 0.45 else 0.6  # sin texto fiable, manda el número
+        if p > mejor_p:
+            mejor, mejor_p = th, p
+    return mejor, mejor_p
+
+
+def _es_japones(s) -> bool:
+    return bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff]", s or ""))
+
+
+def nombres_japoneses(a: dict) -> list:
+    return [x for x in [a.get("name")] + [s.get("text") for s in a.get("animesynonyms") or []] if x and _es_japones(x)]
+
+
+async def buscar_animethemes(client, anime: str, tema: str, tipo: str, n=None, contexto=None):
+    base = anime_base(anime)
+    consultas = [base] + ([anime] if _norm(anime) != _norm(base) else [])
+    for q in consultas:
+        r = await client.get(f"{ANIMETHEMES}/anime", params={"q": q, "include": INCLUDE_ANIMETHEMES, "page[size]": 8})
+        if r.status_code != 200:
+            continue
+        mejor = None
+        for a in r.json().get("anime") or []:
+            nombres = [a.get("name")] + [s.get("text") for s in a.get("animesynonyms") or []]
+            sim_anime = max((_sim(base, x) for x in nombres if x), default=0.0)
+            if sim_anime < 0.55:
+                continue
+            themes = [t for t in a.get("animethemes") or [] if str(t.get("type")).upper() == tipo]
+            if not themes:
+                continue
+            th, p = mejor_tema(themes, tema, n)
+            if th is None:
+                continue
+            total = sim_anime * 2 + p
+            if mejor is None or total > mejor[0]:
+                mejor = (total, a, th, p)
+            if contexto is not None and sim_anime >= 0.7:
+                contexto.setdefault("nativos", [])
+                contexto["nativos"] += [x for x in nombres_japoneses(a) if x not in contexto["nativos"]]
+        if not mejor:
+            continue
+        _, a, th, punt = mejor
+        video = elegir_video(th)
+        if not video:
+            continue
+        song = th.get("song") or {}
+        return {
+            "fuente": "animethemes",
+            "video_url": video["link"],
+            "audio_url": (video.get("audio") or {}).get("link") or "",
+            "youtube_id": "",
+            "alternativas": [],
+            "titulo": song.get("title") or tema,
+            "artista": ", ".join(x.get("name") for x in song.get("artists") or [] if x.get("name")),
+            "slug": th.get("slug") or tipo,
+            "anime": a.get("name") or anime,
+            "limpio": bool(video.get("nc")),
+            "resolucion": int(video.get("resolution") or 0),
+            "pagina": f"https://animethemes.moe/anime/{a.get('slug')}/{th.get('slug')}" if a.get("slug") else "",
+            "puntuacion": round(punt, 3),
+        }
+    return None
+
+
+# ---------------------------------------------------------------- YouTube
+_RE_YT_RENDERER = re.compile(
+    r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})".{0,1500}?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"', re.S)
+_RE_YT_ID = re.compile(r'"videoId":"([A-Za-z0-9_-]{11})"')
+
+
+def consultas_youtube(anime: str, tema: str, tipo: str, n=None, nativos=()):
+    """Búsquedas «<Anime> OP1 TV Size official» con el título romaji/inglés y con el japonés."""
+    _, textos = partes_tema(tema)
+    numero = n or partes_tema(tema)[0] or ""
+    nombres = [anime_base(anime)] + [x for x in nativos if x][:1]
+    consultas = []
+    for nombre in nombres:
+        consultas.append(f"{nombre} {tipo}{numero} TV Size official")
+        if textos:
+            consultas.append(f"{nombre} {textos[0]} {tipo} TV Size official")
+    vistas, salida = set(), []
+    for c in consultas:
+        if c not in vistas:
+            vistas.add(c)
+            salida.append(c)
+    return salida
+
+
+_MALOS_YT = re.compile(r"react|cover|remix|piano|guitar|amv|karaoke|8d|nightcore|lyric|letra|full ver", re.I)
+
+
+def puntuar_titulo_yt(titulo: str, tema: str, tipo: str) -> float:
+    """Más puntos a vídeos «oficiales» con imagen animada; menos a reacciones, covers y lyric videos."""
+    if not titulo:
+        return 0.0
+    t = titulo.lower()
+    pts = 0.0
+    _, textos = partes_tema(tema)
+    if any(_norm(x) and _norm(x) in _norm(titulo) for x in textos):
+        pts += 3
+    if re.search(r"\btv\b|tv size|tv ver", t):
+        pts += 1.5
+    if "official" in t or "crunchyroll" in t or "oficial" in t:
+        pts += 1
+    if re.search(r"\b(op|opening)\b" if tipo == "OP" else r"\b(ed|ending)\b", t):
+        pts += 0.5
+    if _MALOS_YT.search(t):
+        pts -= 3
+    return pts
+
+
+def ids_de_resultados_youtube(html: str):
+    """[(id, título)] en orden, sin repetir."""
+    vistos, salida = set(), []
+    for vid, titulo in _RE_YT_RENDERER.findall(html or ""):
+        if vid not in vistos:
+            vistos.add(vid)
+            salida.append((vid, titulo.encode().decode("unicode_escape", "ignore") if "\\u" in titulo else titulo))
+    if not salida:  # estructura distinta: al menos los identificadores
+        for vid in _RE_YT_ID.findall(html or ""):
+            if vid not in vistos:
+                vistos.add(vid)
+                salida.append((vid, ""))
+    return salida
+
+
+async def _resultados_youtube(client, consulta: str):
+    clave = os.environ.get("YOUTUBE_API_KEY")
+    if clave:
+        r = await client.get(YOUTUBE_API, params={
+            "part": "snippet", "q": consulta, "type": "video", "videoEmbeddable": "true",
+            "maxResults": 5, "key": clave})
+        r.raise_for_status()
+        return [(i["id"]["videoId"], i["snippet"]["title"]) for i in r.json().get("items", []) if i.get("id", {}).get("videoId")]
+    r = await client.get(YOUTUBE_RESULTADOS, params={"search_query": consulta},
+                         cookies={"CONSENT": "YES+1", "SOCS": "CAI"}, headers=UA)
+    r.raise_for_status()
+    return ids_de_resultados_youtube(r.text)[:5]
+
+
+async def buscar_youtube(client, anime: str, tema: str, tipo: str, n=None, nativos=()):
+    encontrados, vistos = [], set()
+    for consulta in consultas_youtube(anime, tema, tipo, n, nativos)[:3]:
+        try:
+            lote = await _resultados_youtube(client, consulta)
+        except Exception as e:  # una consulta fallida no impide probar la siguiente
+            print(f"[Música aviso] YouTube «{consulta}»: {type(e).__name__}: {e}")
+            continue
+        for vid, titulo in lote:
+            if vid not in vistos:
+                vistos.add(vid)
+                encontrados.append((vid, titulo))
+        if len(encontrados) >= 3 and any(puntuar_titulo_yt(t, tema, tipo) >= 2.5 for _, t in encontrados):
+            break  # ya hay un resultado claramente bueno
+    if not encontrados:
+        return None
+    # estable: a igual puntuación se respeta el orden de YouTube
+    encontrados = [e for _, e in sorted(enumerate(encontrados), key=lambda x: (-puntuar_titulo_yt(x[1][1], tema, tipo), x[0]))]
+    # los vídeos que no se pueden incrustar («Este vídeo no está disponible») se descartan antes de devolverlos
+    ok = await asyncio.gather(*[embebible(client, vid) for vid, _ in encontrados[:5]])
+    buenos = [e for e, v in zip(encontrados[:5], ok) if v]
+    if buenos:
+        encontrados = buenos
+    return {
+        "fuente": "youtube",
+        "video_url": "",
+        "audio_url": "",
+        "youtube_id": encontrados[0][0],
+        "alternativas": [i for i, _ in encontrados[1:4]],  # por si el primero no se deja incrustar
+        "titulo": encontrados[0][1] or tema,
+        "artista": "",
+        "slug": tipo,
+        "anime": anime,
+        "limpio": False,
+        "resolucion": 0,
+        "pagina": f"https://www.youtube.com/watch?v={encontrados[0][0]}",
+    }
+
+
+# ---------------------------------------------------------------- URL manual
+_RE_YT_URL = re.compile(r"(?:youtu\.be/|youtube\.com/(?:watch\?(?:.*&)?v=|embed/|shorts/|live/))([A-Za-z0-9_-]{11})")
+_RE_DIRECTO = re.compile(r"\.(webm|mp4|m4v|ogv|mp3|ogg|m4a|opus)(?:[?#].*)?$", re.I)
+
+
+def clasificar_url(url: str):
+    """('youtube', id) | ('directo', url) | None"""
+    url = (url or "").strip()
+    if not re.match(r"^https?://", url, re.I):
+        return None
+    m = _RE_YT_URL.search(url)
+    if m:
+        return "youtube", m.group(1)
+    if _RE_DIRECTO.search(url):
+        return "directo", url
+    return None
+
+
+def limpiar_canal(nombre: str) -> str:
+    return re.sub(r"\s*-\s*Topic$|VEVO$", "", nombre or "", flags=re.I).strip()
+
+
+async def _oembed(client, vid: str):
+    """Datos oEmbed del vídeo, o None. status 401/403 = el propietario no permite incrustarlo; 404 = no existe."""
+    r = await client.get("https://www.youtube.com/oembed", params={"url": f"https://www.youtube.com/watch?v={vid}", "format": "json"})
+    return r
+
+
+async def embebible(client, vid: str) -> bool:
+    try:
+        return (await _oembed(client, vid)).status_code not in (401, 403, 404)
+    except Exception:
+        return True  # sin poder comprobarlo se da por bueno
+
+
+async def resolver_url(client, url: str, tema: str, tipo: str, anime: str):
+    """Reproducción a partir de la URL pegada a mano; el artista sale del canal del vídeo (oEmbed).
+    Devuelve {'no_incrustable': True} si YouTube no deja incrustar ese vídeo."""
+    clase = clasificar_url(url)
+    if not clase:
+        return None
+    base = {"audio_url": "", "alternativas": [], "titulo": tema, "artista": "", "slug": tipo, "anime": anime,
+            "limpio": False, "resolucion": 0, "pagina": url, "manual": True}
+    if clase[0] == "directo":
+        return {**base, "fuente": "animethemes", "video_url": clase[1], "youtube_id": ""}
+    resultado = {**base, "fuente": "youtube", "video_url": "", "youtube_id": clase[1]}
+    try:
+        r = await _oembed(client, clase[1])
+        if r.status_code in (401, 403, 404):
+            return {"no_incrustable": True}
+        if r.status_code == 200:
+            datos = r.json()
+            resultado["artista"] = limpiar_canal(datos.get("author_name"))
+            resultado["titulo"] = datos.get("title") or tema
+    except Exception as e:
+        print(f"[Música aviso] oEmbed: {type(e).__name__}: {e}")
+    return resultado
+
+
+# ---------------------------------------------------------------- sugerencias de YouTube al escribir
+def _deshacer(texto: str) -> str:
+    try:
+        return json.loads(f'"{texto}"')
+    except Exception:
+        return texto
+
+
+def videos_detallados_youtube(html: str) -> list:
+    """[{id, titulo, canal, duracion}] de la página de resultados, sin repetir."""
+    salida, vistos = [], set()
+    for trozo in re.split(r'"videoRenderer":\{"videoId":"', html or "")[1:]:
+        vid, resto = trozo[:11], trozo[11:4000]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) or vid in vistos:
+            continue
+        t = re.search(r'"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"', resto)
+        c = re.search(r'"(?:ownerText|longBylineText)":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"', resto)
+        d = re.search(r'"lengthText":\{.{0,200}?"simpleText":"([\d:]+)"', resto, re.S)
+        vistos.add(vid)
+        salida.append({"id": vid, "titulo": _deshacer(t.group(1)) if t else "", "canal": _deshacer(c.group(1)) if c else "",
+                       "duracion": d.group(1) if d else ""})
+    return salida
+
+
+_RUIDO_TITULO = re.compile(
+    r"\b(official|oficial|tv[\s-]?size|tv ver\w*|full ver\w*|opening|ending|op|ed|nc|ncop|nced|creditless|hd|4k|mv|music video|"
+    r"crunchyroll|anime|theme|song)\b|\b\d{1,2}\b|[\(\)]", re.I)
+
+
+def titulo_y_artista(video: str, canal: str, anime: str, q: str):
+    """Del título «ruidoso» del vídeo saca (título de la canción, artista si se detecta)."""
+    artista = limpiar_canal(canal) if re.search(r"-\s*Topic$|VEVO$", canal or "", re.I) else ""
+    base = anime_base(anime)
+    for seg in re.split(r"\s*[|｜]\s*|\s*[【】\[\]]\s*", video or ""):
+        seg = re.sub(re.escape(base), " ", seg, flags=re.I) if base else seg  # el nombre del anime no es la canción
+        seg = re.sub(r"\s+", " ", _RUIDO_TITULO.sub(" ", seg.strip(" -–—\"“”『』「」"))).strip(" -–—")
+        if not seg:
+            continue
+        partes = [p.strip() for p in re.split(r"\s+[-–—]\s+", seg) if p.strip()]
+        if len(partes) == 2:  # «Canción - Artista» (o al revés: gana la parte más parecida a lo escrito)
+            if _sim(partes[0], q) >= _sim(partes[1], q):
+                return partes[0], artista or partes[1]
+            return partes[1], artista or partes[0]
+        return seg, artista
+    return q, artista
+
+
+async def sugerencias_youtube(anime: str, q: str, tipo: str) -> list:
+    clave = ("yt", _norm(anime), _norm(q), tipo)
+    c = _CACHE.get(clave)
+    if c and c[0] > time.time():
+        return c[1]
+    import httpx
+    palabra = "opening" if tipo == "OP" else "ending"
+    consulta = f"{q} {anime_base(anime)} {palabra} TV size".strip()
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=UA) as client:
+            if os.environ.get("YOUTUBE_API_KEY"):
+                crudos = [{"id": i, "titulo": t, "canal": "", "duracion": ""} for i, t in await _resultados_youtube(client, consulta)]
+            else:
+                r = await client.get(YOUTUBE_RESULTADOS, params={"search_query": consulta},
+                                     cookies={"CONSENT": "YES+1", "SOCS": "CAI"}, headers=UA)
+                r.raise_for_status()
+                crudos = videos_detallados_youtube(r.text)
+    except Exception as e:
+        print(f"[Música aviso] sugerencias_youtube: {type(e).__name__}: {e}")
+        return []
+    # solo se ofrecen vídeos que YouTube deja incrustar (oEmbed devuelve 401/403 si el propietario lo bloquea)
+    crudos = crudos[:12]
+    try:
+        async with httpx.AsyncClient(timeout=6.0, follow_redirects=True, headers=UA) as client:
+            permitidos = await asyncio.gather(*[embebible(client, v["id"]) for v in crudos])
+        crudos = [v for v, ok in zip(crudos, permitidos) if ok]
+    except Exception as e:
+        print(f"[Música aviso] comprobar incrustación: {type(e).__name__}: {e}")
+    salida = []
+    for v in crudos[:8]:
+        titulo, artista = titulo_y_artista(v["titulo"], v["canal"], anime, q)
+        salida.append({**v, "titulo_video": v["titulo"], "titulo": titulo, "artista": artista,
+                       "url": f"https://www.youtube.com/watch?v={v['id']}", "miniatura": f"https://i.ytimg.com/vi/{v['id']}/mqdefault.jpg"})
+    if salida:
+        _CACHE[clave] = (time.time() + 600, salida)
+    return salida
+
+
+# ---------------------------------------------------------------- sugerencias y validación
+def _artistas(song: dict) -> str:
+    return ", ".join(x.get("name") for x in (song or {}).get("artists") or [] if x.get("name"))
+
+
+def temas_de_anime(a: dict) -> dict:
+    """{'openings': [{titulo, artista}], 'endings': [...]} en orden de aparición."""
+    salida = {"openings": [], "endings": []}
+    ordenados = sorted(a.get("animethemes") or [], key=_secuencia)
+    for th in ordenados:
+        clave = {"OP": "openings", "ED": "endings"}.get(str(th.get("type")).upper())
+        song = th.get("song") or {}
+        if clave and song.get("title") and song["title"] not in [x["titulo"] for x in salida[clave]]:
+            salida[clave].append({"titulo": song["title"], "artista": _artistas(song)})
+    return salida
+
+
+def _mejor_anime(resultados: list, anime: str):
+    base = anime_base(anime)
+    mejor = None
+    for a in resultados:
+        nombres = [a.get("name")] + [s.get("text") for s in a.get("animesynonyms") or []]
+        p = max((_sim(base, x) for x in nombres if x), default=0.0)
+        # un anime sin temas no sirve; a igualdad gana el nombre más parecido
+        if p >= 0.55 and a.get("animethemes") and (mejor is None or p > mejor[0]):
+            mejor = (p, a)
+    return mejor
+
+
+async def _anime_en_animethemes(client, anime: str):
+    base = anime_base(anime)
+    for q in [anime, base] if _norm(anime) != _norm(base) else [base]:
+        r = await client.get(f"{ANIMETHEMES}/anime", params={"q": q, "include": INCLUDE_ANIMETHEMES, "page[size]": 8})
+        if r.status_code != 200:
+            continue
+        m = _mejor_anime(r.json().get("anime") or [], anime)
+        if m:
+            return m[1]
+    return None
+
+
+def evaluar_canciones(songs: list, anime: str, tema: str) -> dict:
+    """¿A qué anime(s) pertenece una canción con ese título? (función pura, sin red)"""
+    _, textos = partes_tema(tema)
+    base = anime_base(anime)
+    coincidentes, otros = [], []
+    for song in songs:
+        if max((_sim(t, song.get("title")) for t in textos if song.get("title")), default=0) < 0.95 and \
+           max((_sim(t, song.get("title_native")) for t in textos if song.get("title_native")), default=0) < 0.95:
+            continue
+        for th in song.get("animethemes") or []:
+            a = th.get("anime") or {}
+            nombres = [a.get("name")] + [s.get("text") for s in a.get("animesynonyms") or []]
+            if max((_sim(base, x) for x in nombres if x), default=0.0) >= 0.55:
+                coincidentes.append(song)
+            elif a.get("name") and a["name"] not in otros:
+                otros.append(a["name"])
+    if coincidentes:
+        s = coincidentes[0]
+        return {"estado": "ok", "titulo": s.get("title") or tema, "artista": _artistas(s), "otros": []}
+    if otros:
+        s = next((x for x in songs if x.get("animethemes")), {})
+        return {"estado": "otro_anime", "titulo": s.get("title") or tema, "artista": _artistas(s), "otros": otros[:3]}
+    return {"estado": "desconocido", "titulo": tema, "artista": "", "otros": []}
+
+
+async def sugerencias(anime: str) -> dict:
+    clave = ("sug", _norm(anime))
+    c = _CACHE.get(clave)
+    if c and c[0] > time.time():
+        return c[1]
+    import httpx
+    vacio = {"anime": "", "openings": [], "endings": []}
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=UA) as client:
+            a = await _anime_en_animethemes(client, anime)
+    except Exception as e:
+        print(f"[Música aviso] sugerencias: {type(e).__name__}: {e}")
+        return vacio
+    if not a:
+        return vacio
+    res = {"anime": a.get("name") or anime, **temas_de_anime(a)}
+    _CACHE[clave] = (time.time() + _TTL, res)
+    return res
+
+
+async def validar(anime: str, tema: str, tipo: str) -> dict:
+    """Si AnimeThemes sabe que el tema es de OTRO anime, estado «otro_anime»; si no puede saberlo, «desconocido»."""
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=UA) as client:
+            a = await _anime_en_animethemes(client, anime)
+            if a:
+                th, p = mejor_tema([t for t in a.get("animethemes") or [] if str(t.get("type")).upper() == tipo], tema, None)
+                if th is not None and p >= 0.75:
+                    song = th.get("song") or {}
+                    return {"estado": "ok", "titulo": song.get("title") or tema, "artista": _artistas(song), "otros": []}
+            r = await client.get(f"{ANIMETHEMES}/song", params={
+                "q": partes_tema(tema)[1][0] if partes_tema(tema)[1] else tema,
+                "include": "artists,animethemes.anime.animesynonyms", "page[size]": 10})
+            if r.status_code != 200:
+                return {"estado": "desconocido", "titulo": tema, "artista": "", "otros": []}
+            return evaluar_canciones(r.json().get("songs") or [], anime, tema)
+    except Exception as e:
+        print(f"[Música aviso] validar: {type(e).__name__}: {e}")
+        return {"estado": "desconocido", "titulo": tema, "artista": "", "otros": []}
+
+
+# ---------------------------------------------------------------- entrada pública
+async def buscar(anime: str, tema: str, tipo: str, n=None, url=None, solo=None) -> dict:
+    clave = (_norm(anime), _norm(tema), tipo, n, url or "", solo or "")
+    en_cache = _CACHE.get(clave)
+    if en_cache and en_cache[0] > time.time():
+        return en_cache[1]
+    import httpx  # aquí y no arriba: así el resto del módulo se prueba sin red
+
+    resultado = None
+    contexto = {}
+    aviso_url = ""
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=UA) as client:
+        if url and not solo:  # URL pegada a mano en el formulario: manda sobre cualquier búsqueda
+            try:
+                resultado = await resolver_url(client, url, tema, tipo, anime)
+            except Exception as e:
+                print(f"[Música aviso] resolver_url: {type(e).__name__}: {e}")
+            if resultado and resultado.get("no_incrustable"):  # la URL no se puede reproducir aquí: se busca el tema
+                resultado = None
+                aviso_url = "La URL manual no se puede incrustar (YouTube lo bloquea); se ha usado una búsqueda."
+        if not resultado:
+            try:
+                resultado = await buscar_animethemes(client, anime, tema, tipo, n, contexto)
+            except Exception as e:  # red caída, JSON raro…: se prueba la siguiente fuente
+                print(f"[Música aviso] buscar_animethemes: {type(e).__name__}: {e}")
+        if not resultado and solo != "animethemes":  # «solo animethemes»: sin respaldo de YouTube
+            try:
+                resultado = await buscar_youtube(client, anime, tema, tipo, n, contexto.get("nativos") or ())
+            except Exception as e:
+                print(f"[Música aviso] buscar_youtube: {type(e).__name__}: {e}")
+    if resultado and aviso_url:
+        resultado = {**resultado, "aviso": aviso_url}
+    if resultado:
+        _CACHE[clave] = (time.time() + _TTL, resultado)
+    return resultado or {"fuente": None}

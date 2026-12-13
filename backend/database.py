@@ -66,7 +66,17 @@ def init_db():
                 actualizado_en TEXT DEFAULT '',
                 tomos TEXT DEFAULT '',
                 tomos_leidos INTEGER DEFAULT 0,
+                temas_extra TEXT DEFAULT '{}',
                 FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS musica_favoritos (
+                temporada_id TEXT NOT NULL,
+                tipo TEXT NOT NULL CHECK(tipo IN ('OP', 'ED')),
+                titulo TEXT NOT NULL,
+                creado_en TEXT NOT NULL,
+                PRIMARY KEY (temporada_id, tipo, titulo),
+                FOREIGN KEY (temporada_id) REFERENCES temporadas(id) ON DELETE CASCADE
             );
             """
         )
@@ -77,6 +87,7 @@ def init_db():
             "actualizado_en": "TEXT DEFAULT ''",
             "tomos": "TEXT DEFAULT ''",
             "tomos_leidos": "INTEGER DEFAULT 0",
+            "temas_extra": "TEXT DEFAULT '{}'",  # URL manual y artista de cada opening/ending
         }
         for columna, definicion in nuevas.items():
             if columna not in existentes:
@@ -87,6 +98,20 @@ def init_db():
                         "UPDATE temporadas SET tomos = duracion WHERE duracion != '' "
                         "AND obra_id IN (SELECT id FROM obras WHERE tipo_obra = 'manga')"
                     )
+
+
+def _limpiar_temas_extra(extra, openings, endings):
+    """Deja solo {«OP~título»: {url, artista}} de temas que siguen en las listas (renombrar o borrar un tema limpia su dato)."""
+    vivos = {f"OP~{t}" for t in openings or []} | {f"ED~{t}" for t in endings or []}
+    limpio = {}
+    if isinstance(extra, dict):
+        for clave, v in extra.items():
+            if clave in vivos and isinstance(v, dict):
+                url = str(v.get("url") or "").strip()[:600]
+                artista = str(v.get("artista") or "").strip()[:200]
+                if url or artista:
+                    limpio[clave] = {k: x for k, x in (("url", url), ("artista", artista)) if x}
+    return limpio
 
 
 def _nuevo_id():
@@ -100,6 +125,7 @@ def _fila_a_temporada(row):
     d["personajes"] = json.loads(d["personajes"] or "[]")
     d["openings"] = json.loads(d["openings"] or "[]")
     d["endings"] = json.loads(d["endings"] or "[]")
+    d["temas_extra"] = json.loads(d.get("temas_extra") or "{}")
     d["episodios_vistos"] = int(d.get("episodios_vistos") or 0)
     d["tomos_leidos"] = int(d.get("tomos_leidos") or 0)
     d["estrellas"] = float(d.get("estrellas") or 0)
@@ -224,6 +250,7 @@ def guardar_temporada(obra_id, datos, conservar_fecha=False):
             (d.get("actualizado_en") if conservar_fecha else None) or datetime.utcnow().isoformat(),
             str(d.get("tomos", "") or ""),
             int(d.get("tomos_leidos", 0) or 0),
+            json.dumps(_limpiar_temas_extra(d.get("temas_extra"), d.get("openings"), d.get("endings")), ensure_ascii=False),
         )
 
         if previa:
@@ -234,7 +261,7 @@ def guardar_temporada(obra_id, datos, conservar_fecha=False):
                     temporada=?, episodios=?, episodios_vistos=?, duracion=?, estado_emision=?,
                     temporada_emision=?, dia_emision=?, fecha_inicio_emision=?, anio_publicacion=?,
                     sinopsis=?, progreso=?, plataformas=?, atributos=?, personajes=?, openings=?,
-                    endings=?, momentos=?, portada=?, estrellas=?, editorial_espana=?, actualizado_en=?, tomos=?, tomos_leidos=?
+                    endings=?, momentos=?, portada=?, estrellas=?, editorial_espana=?, actualizado_en=?, tomos=?, tomos_leidos=?, temas_extra=?
                 WHERE id=?
                 """,
                 (*campos, temp_id),
@@ -248,8 +275,8 @@ def guardar_temporada(obra_id, datos, conservar_fecha=False):
                     temporada, episodios, episodios_vistos, duracion, estado_emision,
                     temporada_emision, dia_emision, fecha_inicio_emision, anio_publicacion,
                     sinopsis, progreso, plataformas, atributos, personajes, openings,
-                    endings, momentos, portada, estrellas, editorial_espana, actualizado_en, tomos, tomos_leidos
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    endings, momentos, portada, estrellas, editorial_espana, actualizado_en, tomos, tomos_leidos, temas_extra
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (temp_id, *campos),
             )
@@ -281,6 +308,34 @@ def mover_temporada(origen_id, temporada_id, destino_id):
         )
 
 
+def obtener_favoritos_musica():
+    with get_connection() as conn:
+        filas = conn.execute(
+            "SELECT temporada_id, tipo, titulo FROM musica_favoritos ORDER BY creado_en DESC"
+        ).fetchall()
+        return [dict(f) for f in filas]
+
+
+def marcar_favorito_musica(temporada_id, tipo, titulo, favorito=True):
+    tipo = str(tipo).upper()
+    titulo = str(titulo or "").strip()
+    if tipo not in ("OP", "ED") or not titulo:
+        raise ValueError("Tema no válido.")
+    with get_connection() as conn:
+        if favorito:
+            if not conn.execute("SELECT id FROM temporadas WHERE id = ?", (temporada_id,)).fetchone():
+                raise ValueError("La entrada ya no existe.")
+            conn.execute(
+                "INSERT OR IGNORE INTO musica_favoritos (temporada_id, tipo, titulo, creado_en) VALUES (?, ?, ?, ?)",
+                (temporada_id, tipo, titulo, datetime.utcnow().isoformat()),
+            )
+        else:
+            conn.execute(
+                "DELETE FROM musica_favoritos WHERE temporada_id = ? AND tipo = ? AND titulo = ?",
+                (temporada_id, tipo, titulo),
+            )
+
+
 def importar_json(data):
     if not isinstance(data, dict) or not isinstance(data.get("obras"), list):
         raise ValueError("Formato de copia de seguridad inválido.")
@@ -302,3 +357,10 @@ def importar_json(data):
             if obra_guardada["tipo_obra"] == "manga" and "tomos" not in t and t.get("duracion"):
                 t = {**t, "tomos": t["duracion"]}  # copias antiguas: el total de tomos iba en «duracion»
             guardar_temporada(obra_guardada["id"], t, conservar_fecha=True)
+
+    # los favoritos de música viajan en la copia (borrar las entradas arriba los había eliminado)
+    for f in data.get("musica_favoritos") or []:
+        try:
+            marcar_favorito_musica(f.get("temporada_id"), f.get("tipo"), f.get("titulo"), True)
+        except (ValueError, AttributeError):
+            pass

@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 import database as db
 import ia_service
+import musica_service
 
 BASE_DIR = db.BASE_DIR
 UPLOADS_DIR = BASE_DIR / "uploads"
@@ -74,11 +75,19 @@ class TemporadaIn(BaseModel):
     momentos: Optional[str] = None
     portada: Optional[str] = None
     estrellas: Optional[float] = None
+    temas_extra: Optional[dict] = None
 
 
 class MoverIn(BaseModel):
     origen_id: str
     destino_id: str
+
+
+class FavoritoMusicaIn(BaseModel):
+    temporada_id: str
+    tipo: str
+    titulo: str
+    favorito: bool = True
 
 
 class ConsultaIAIn(BaseModel):
@@ -168,7 +177,7 @@ def api_exportar():
                     "nombre": nombre,
                     "base64": base64.b64encode(archivo.read_bytes()).decode("ascii"),
                 }
-    return {"version": 2, "obras": obras}
+    return {"version": 2, "obras": obras, "musica_favoritos": db.obtener_favoritos_musica()}
 
 
 def _restaurar_portadas(payload: dict):
@@ -288,6 +297,54 @@ async def api_apagar(request: Request):
         raise HTTPException(status_code=403, detail="Origen no permitido.")
     asyncio.create_task(_apagar_tras_pausa())
     return {"ok": True}
+
+
+@app.get("/api/musica/buscar")
+async def api_buscar_musica(anime: str, tema: str = "", tipo: str = "OP", n: Optional[int] = None, url: Optional[str] = None, solo: Optional[str] = None):
+    """Vídeo limpio de AnimeThemes; si no está, un youtube_id para incrustarlo."""
+    tipo = tipo.upper()
+    if tipo not in ("OP", "ED"):
+        raise HTTPException(status_code=400, detail="El tipo debe ser OP o ED.")
+    if not anime.strip():
+        raise HTTPException(status_code=400, detail="Falta el nombre del anime.")
+    res = await musica_service.buscar(anime.strip(), tema.strip(), tipo, n, (url or '').strip() or None, solo if solo == 'animethemes' else None)
+    if not res.get("fuente"):
+        raise HTTPException(status_code=404, detail="No se encontró ese tema en AnimeThemes ni en YouTube.")
+    return res
+
+
+@app.get("/api/musica/sugerencias")
+async def api_sugerencias_musica(anime: str = "", q: str = "", tipo: str = "OP"):
+    """Sin q: openings y endings oficiales del anime (AnimeThemes). Con q: vídeos de YouTube que encajan con lo escrito."""
+    if q.strip():
+        tipo = tipo.upper() if tipo.upper() in ("OP", "ED") else "OP"
+        return {"videos": await musica_service.sugerencias_youtube(anime.strip(), q.strip(), tipo)}
+    if not anime.strip():
+        raise HTTPException(status_code=400, detail="Falta el nombre del anime.")
+    return await musica_service.sugerencias(anime.strip())
+
+
+@app.get("/api/musica/validar")
+async def api_validar_musica(anime: str, tema: str, tipo: str = "OP"):
+    """Comprueba que el tema pertenece a ese anime. estado: ok | otro_anime | desconocido."""
+    tipo = tipo.upper()
+    if tipo not in ("OP", "ED") or not anime.strip() or not tema.strip():
+        raise HTTPException(status_code=400, detail="Datos de tema no válidos.")
+    return await musica_service.validar(anime.strip(), tema.strip(), tipo)
+
+
+@app.get("/api/musica/favoritos")
+def api_favoritos_musica():
+    return db.obtener_favoritos_musica()
+
+
+@app.post("/api/musica/favoritos")
+def api_marcar_favorito_musica(body: FavoritoMusicaIn):
+    try:
+        db.marcar_favorito_musica(body.temporada_id, body.tipo, body.titulo, body.favorito)
+        return {"ok": True}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.get("/api/estadisticas")

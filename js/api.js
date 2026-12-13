@@ -50,6 +50,8 @@
       } catch {}
       throw new Error(msg);
     }
+    // cualquier cambio en obras/temporadas avisa a quien guarde copias (la lista de temas de AniMusic)
+    if (opciones.method && opciones.method !== 'GET' && !url.includes('/musica/')) window.dispatchEvent(new Event('animag:datos'));
     return res.json();
   }
 
@@ -171,6 +173,24 @@
   async function exportarDatos() {
     return req('/api/exportar');
   }
+
+  /* ---- AniMusic ---- */
+  async function buscarMusica({ anime, tema, tipo, n, url, solo }) {
+    const q = new URLSearchParams({ anime, tema: tema || '', tipo: tipo || 'OP' });
+    if (n) q.set('n', n);
+    if (url) q.set('url', url);
+    if (solo) q.set('solo', solo); // 'animethemes': sin respaldo de YouTube
+    return req(`/api/musica/buscar?${q}`);
+  }
+  // openings y endings oficiales de un anime (con artista) para autocompletar el formulario
+  const sugerirTemas = (anime) => req(`/api/musica/sugerencias?${new URLSearchParams({ anime })}`);
+  const sugerirVideos = ({ q, anime, tipo }, opciones = {}) =>
+    req(`/api/musica/sugerencias?${new URLSearchParams({ q, anime: anime || '', tipo: tipo || 'OP' })}`, opciones);
+  // estado: ok | otro_anime | desconocido
+  const validarTema = ({ anime, tema, tipo }) => req(`/api/musica/validar?${new URLSearchParams({ anime, tema, tipo })}`);
+  const obtenerFavoritosMusica = () => req('/api/musica/favoritos');
+  const marcarFavoritoMusica = ({ temporada_id, tipo, titulo }, favorito = true) =>
+    req('/api/musica/favoritos', { method: 'POST', body: JSON.stringify({ temporada_id, tipo, titulo, favorito }) });
 
   async function importarDatos(data) {
     await req('/api/importar', { method: 'POST', body: JSON.stringify(data) });
@@ -538,5 +558,11 @@
     consultarIA,
     exportarDatos,
     importarDatos,
+    buscarMusica,
+    sugerirTemas,
+    sugerirVideos,
+    validarTema,
+    obtenerFavoritosMusica,
+    marcarFavoritoMusica,
   });
 })();

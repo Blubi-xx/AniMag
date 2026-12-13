@@ -101,6 +101,7 @@
     duracion: esAnime ? 'Duración' : 'Tomos',
   };
   const LISTAS_INFO = esAnime ? [['openings', 'Openings'], ['endings', 'Endings']] : []; // van bajo la sinopsis
+  const TIPO_TEMA = { openings: 'OP', endings: 'ED' };
   const LISTAS_NOTA = [['personajes', 'Personajes favoritos']];
   const LISTAS = [...LISTAS_NOTA, ...LISTAS_INFO];
 
@@ -110,8 +111,13 @@
     const nombre = temp.nombre || obra.nombre;
     const listaVista = ([k, etq]) => {
       const etiqueta = k === 'personajes' ? 'ul' : 'ol';
+      // openings y endings abren la pista en AniMusic
+      const tipoTema = TIPO_TEMA[k];
+      const item = (x) => (tipoTema
+        ? `<li><a class="tema-enlace" href="animusic.html?pista=${encodeURIComponent(`${temp.id}~${tipoTema}~${x}`)}" title="Escuchar en AniMusic">${esc(x)}</a>${temp.temas_extra?.[`${tipoTema}~${x}`]?.artista ? ` by ${esc(temp.temas_extra[`${tipoTema}~${x}`].artista)}` : ''}</li>`
+        : `<li>${esc(x)}</li>`);
       return `<div class="field"><span class="etq">${etq}</span>${temp[k]?.length
-        ? `<${etiqueta} class="dato-lista">${temp[k].map((x) => `<li>${esc(x)}</li>`).join('')}</${etiqueta}>` : '<p class="dato">—</p>'}</div>`;
+        ? `<${etiqueta} class="dato-lista">${temp[k].map(item).join('')}</${etiqueta}>` : '<p class="dato">—</p>'}</div>`;
     };
     caja.innerHTML = `
       <div class="obra-padre"><span>Obra: <strong>${esc(obra.nombre)}</strong></span><button class="btn ghost" id="cambiarObra">Cambiar</button></div>
@@ -192,8 +198,24 @@
         <label class="editorial">${bandera('es', 'Editorial en España')}<input class="input" name="editorial_espana" value="${esc(d.editorial_espana)}" placeholder="España" aria-label="Editorial en España"></label>
       </div></div>`;
 
-    const listaEdicion = ([k, etq]) => `<div class="field ancho"><label for="n-${k}">${etq}</label>
-      <input class="input" id="n-${k}" data-lista="${k}" placeholder="Escribe y presiona Enter"><div class="chips" id="c-${k}"></div></div>`;
+    const ICONO_ENLACE = '<svg class="ico-enlace" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M10 14a4.5 4.5 0 006.4 0l3-3a4.5 4.5 0 00-6.4-6.4l-1 1M14 10a4.5 4.5 0 00-6.4 0l-3 3a4.5 4.5 0 006.4 6.4l1-1"/></svg>';
+    const extras = { ...(d.temas_extra || {}) }; // «OP~título» → { url, artista }
+    let sug = { openings: [], endings: [] };       // temas oficiales de AnimeThemes para el anime actual
+    let sugDe = '';
+    const nombreActual = () => ($('#nombre')?.value || '').trim() || obra.nombre;
+
+    const listaEdicion = ([k, etq]) => (TIPO_TEMA[k] ? `<div class="field ancho"><label for="n-${k}">${etq}</label>
+      <div class="con-sugerencias">
+        <div class="fila-tema">
+          <input class="input" id="n-${k}" data-lista="${k}" placeholder="Escribe y presiona Enter" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="dd-${k}" aria-autocomplete="list">
+          <input class="input artista-tema" data-artista="${k}" placeholder="Artista o grupo" aria-label="Artista o grupo" autocomplete="off">
+          <input class="input url-tema" data-url="${k}" type="url" placeholder="URL" aria-label="URL manual del ${etq === 'Openings' ? 'opening' : 'ending'}" autocomplete="off" hidden>
+          <button type="button" class="btn-url" data-urlbtn="${k}" aria-expanded="false" aria-label="URL manual" title="URL manual (opcional)"><span class="url-mas" aria-hidden="true"></span>${ICONO_ENLACE}</button>
+        </div>
+        <div class="desplegable" id="dd-${k}" role="listbox" hidden></div>
+      </div><div class="chips" id="c-${k}"></div></div>`
+      : `<div class="field ancho"><label for="n-${k}">${etq}</label>
+      <input class="input" id="n-${k}" data-lista="${k}" placeholder="Escribe y presiona Enter"><div class="chips" id="c-${k}"></div></div>`);
 
     caja.innerHTML = `
       <div class="obra-padre"><label for="obraDestino">Obra:</label><select class="select" id="obraDestino">${opcionesObra()}</select></div>
@@ -261,14 +283,157 @@
     const pintarImagen = () => { $('#vista').innerHTML = portada(imagen, $('#nombre').value || obra.nombre); $('#sinImagen').hidden = !imagen; };
     const pintarEstrellas = () => { $('#vistaEstrellas').innerHTML = estrellas($('#estrellas').value); };
     const pintarLista = (k) => {
-      $(`#c-${k}`).innerHTML = listas[k].map((v, i) => `<span class="chip">${esc(v)}<button type="button" data-k="${k}" data-i="${i}" aria-label="Quitar ${esc(v)}">✕</button></span>`).join('');
+      $(`#c-${k}`).innerHTML = listas[k].map((v, i) => {
+        const info = (TIPO_TEMA[k] && extras[`${TIPO_TEMA[k]}~${v}`]) || {};
+        const url = info.url;
+        return `<span class="chip">${esc(v)}${info.artista ? ` by ${esc(info.artista)}` : ''}${url ? `<span class="chip-enlace" title="${esc(url)}">${ICONO_ENLACE}</span>` : ''}<button type="button" data-k="${k}" data-i="${i}" aria-label="Quitar ${esc(v)}">✕</button></span>`;
+      }).join('');
     };
-    const anadirALista = (input) => {
-      const v = input.value.trim();
-      if (!v) return;
-      listas[input.dataset.lista].push(v);
+    const conmutarUrl = (k, abrir, enfocar = true) => {
+      const campoUrl = form.querySelector(`[data-url="${k}"]`);
+      const boton = form.querySelector(`[data-urlbtn="${k}"]`);
+      if (!campoUrl) return;
+      const abierto = abrir ?? campoUrl.hidden;
+      campoUrl.hidden = !abierto;
+      if (!abierto) campoUrl.value = ''; // cerrar descarta la URL
+      boton.setAttribute('aria-expanded', String(abierto));
+      boton.title = abierto ? 'Quitar la URL manual' : 'URL manual (opcional)';
+      if (abierto && enfocar) campoUrl.focus();
+    };
+    const cargarSugerencias = async (nombre) => {
+      if (!esAnime || !nombre) return sug;
+      const clave = nombre.toLowerCase();
+      if (clave === sugDe) return sug;
+      sugDe = clave;
+      try {
+        const r = await API.sugerirTemas(nombre);
+        sug = { openings: r.openings || [], endings: r.endings || [] };
+      } catch { sugDe = ''; /* sin red: se escribe a mano */ }
+      return sug;
+    };
+    // añade el tema a la lista (sin validar); devuelve false si ya estaba
+    const agregar = (k, { titulo, artista = '', url = '' }) => {
+      const tipo = TIPO_TEMA[k];
+      if (listas[k].some((x) => x.toLowerCase() === titulo.toLowerCase())) return false;
+      listas[k].push(titulo);
+      if (tipo && (url || artista)) extras[`${tipo}~${titulo}`] = { ...(url && { url }), ...(artista && { artista }) };
+      pintarLista(k);
+      return true;
+    };
+    const limpiarFila = (k) => {
+      const campoArtista = form.querySelector(`[data-artista="${k}"]`);
+      if (campoArtista) campoArtista.value = '';
+      conmutarUrl(k, false);
+    };
+    // true si el tema quedó añadido (o no había nada que añadir); false si se rechazó
+    const anadirALista = async (input, { enfocar = false } = {}) => {
+      const k = input.dataset.lista;
+      let v = input.value.trim();
+      if (!v) return true;
+      const tipo = TIPO_TEMA[k];
+      const campoUrl = tipo ? form.querySelector(`[data-url="${k}"]`) : null;
+      const campoArtista = tipo ? form.querySelector(`[data-artista="${k}"]`) : null;
+      const url = campoUrl && !campoUrl.hidden ? campoUrl.value.trim() : '';
+      let artista = campoArtista ? campoArtista.value.trim() : '';
+      if (tipo && !artista) { // «HIBANA by MindaRyn» escrito de una vez se separa solo
+        const m = v.match(/^(.+?)\s+by\s+(.+)$/i);
+        if (m) { v = m[1].trim(); artista = m[2].trim(); }
+      }
+      if (url && !/^https?:\/\/\S+$/i.test(url)) { aviso('La URL debe empezar por http:// o https://', true); return false; }
+      if (listas[k].some((x) => x.toLowerCase() === v.toLowerCase())) { input.value = ''; limpiarFila(k); return true; }
+      artista ||= sug[k]?.find((s) => s.titulo.toLowerCase() === v.toLowerCase())?.artista || '';
+      if (tipo && esAnime && !url) { // sin URL propia, se comprueba que el tema sea de este anime
+        input.disabled = true;
+        try {
+          const r = await API.validarTema({ anime: nombreActual(), tema: v, tipo });
+          if (r.estado === 'otro_anime') {
+            aviso(`«${v}» pertenece a ${r.otros.map((o) => `«${o}»`).join(' / ')}, no a «${nombreActual()}». No se ha añadido.`, true);
+            return false;
+          }
+          if (r.estado === 'ok') artista ||= r.artista || '';
+        } catch { /* AnimeThemes no responde: se acepta lo escrito */ } finally {
+          input.disabled = false;
+          if (enfocar) input.focus();
+        }
+      }
+      agregar(k, { titulo: v, artista, url });
       input.value = '';
-      pintarLista(input.dataset.lista);
+      limpiarFila(k);
+      return true;
+    };
+    // desplegable con miniaturas al escribir un opening/ending (temas oficiales + vídeos de YouTube)
+    const activarDesplegableTema = (k) => {
+      const tipo = TIPO_TEMA[k];
+      const campo = form.querySelector(`[data-lista="${k}"]`);
+      const panel = $(`#dd-${k}`);
+      let espera, peticion, items = [], marcada = -1;
+      const cerrar = () => { clearTimeout(espera); peticion?.abort(); panel.hidden = true; marcada = -1; campo.setAttribute('aria-expanded', 'false'); };
+      const pintar = (html) => { panel.innerHTML = html; panel.hidden = false; campo.setAttribute('aria-expanded', 'true'); };
+      const fila = (s, i) => (s.fuente === 'at'
+        ? `<button type="button" class="sugerencia" role="option" aria-selected="false" data-i="${i}" tabindex="-1"><span class="yt-mini nota" aria-hidden="true">♪</span><span><strong>${esc(s.titulo)}</strong><small>${esc(s.artista || 'Sin artista')} · AnimeThemes</small></span></button>`
+        : `<button type="button" class="sugerencia" role="option" aria-selected="false" data-i="${i}" tabindex="-1"><img class="yt-mini" src="${esc(s.miniatura)}" alt="" loading="lazy"><span><strong>${esc(s.titulo_video || s.titulo)}</strong><small>${esc([s.canal, s.duracion].filter(Boolean).join(' · '))}</small></span></button>`);
+      async function buscar(texto) {
+        peticion = new AbortController();
+        const { signal } = peticion;
+        const q = texto.toLowerCase();
+        const oficiales = (sug[k] || []).filter((s) => s.titulo.toLowerCase().includes(q)).slice(0, 3).map((s) => ({ ...s, fuente: 'at' }));
+        items = [...oficiales];
+        marcada = -1;
+        pintar(`${items.map(fila).join('')}<p class="estado">Buscando en YouTube…</p>`);
+        try {
+          const r = await API.sugerirVideos({ q: texto, anime: nombreActual(), tipo }, { signal });
+          if (signal.aborted) return;
+          items = [...oficiales, ...(r.videos || []).map((v) => ({ ...v, fuente: 'yt' }))];
+          marcada = -1;
+          pintar(items.length ? items.map(fila).join('') : '<p class="estado">Sin sugerencias</p>');
+        } catch {
+          if (!signal.aborted) pintar(`${items.map(fila).join('')}<p class="estado">YouTube no responde ahora mismo</p>`);
+        }
+      }
+      // la sugerencia solo rellena la fila: título y artista se pueden retocar antes de pulsar Enter
+      function elegir(s) {
+        cerrar();
+        campo.value = s.titulo;
+        form.querySelector(`[data-artista="${k}"]`).value = s.artista || '';
+        const campoUrl = form.querySelector(`[data-url="${k}"]`);
+        if (s.fuente === 'yt') { conmutarUrl(k, true, false); campoUrl.value = s.url; } else conmutarUrl(k, false);
+        campo.focus();
+        campo.setSelectionRange(campo.value.length, campo.value.length);
+      }
+      campo.addEventListener('input', () => {
+        clearTimeout(espera);
+        peticion?.abort();
+        const t = campo.value.trim();
+        if (t.length < 2) return cerrar();
+        espera = setTimeout(() => buscar(t), 350);
+      });
+      campo.addEventListener('keydown', (e) => {
+        if (panel.hidden) return;
+        const op = [...panel.querySelectorAll('.sugerencia')];
+        if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && op.length) {
+          e.preventDefault();
+          marcada = (marcada + (e.key === 'ArrowDown' ? 1 : -1) + op.length) % op.length;
+          op.forEach((o, i) => o.setAttribute('aria-selected', String(i === marcada)));
+          op[marcada].scrollIntoView({ block: 'nearest' });
+        } else if (e.key === 'Escape') { e.stopPropagation(); cerrar(); }
+        else if (e.key === 'Enter' && marcada >= 0) { e.preventDefault(); e.stopPropagation(); elegir(items[marcada]); }
+      });
+      panel.addEventListener('mousedown', (e) => e.preventDefault()); // el campo no pierde el foco al pulsar
+      panel.addEventListener('click', (e) => { const b = e.target.closest('.sugerencia'); if (b) elegir(items[Number(b.dataset.i)]); });
+      campo.addEventListener('blur', () => setTimeout(cerrar, 150));
+    };
+    // al elegir un anime de AniList se rellenan sus openings y endings oficiales (solo si no hay nada escrito)
+    const alElegirAnime = async (titulo) => {
+      if (!esAnime || listas.openings.length || listas.endings.length) return;
+      const r = await cargarSugerencias(titulo);
+      if (!form.isConnected || listas.openings.length || listas.endings.length) return;
+      let total = 0;
+      Object.entries(TIPO_TEMA).forEach(([k, tipo]) => {
+        (r[k] || []).forEach((s) => {
+          if (agregar(k, { titulo: s.titulo, artista: s.artista })) total += 1;
+        });
+      });
+      if (total) aviso(`Openings y endings añadidos desde AnimeThemes (${total}).`);
     };
     pintarImagen();
     pintarEstrellas();
@@ -278,7 +443,9 @@
       if (imagen) return; // la portada elegida a mano no se toca
       imagen = portadaNueva;
       pintarImagen();
-    }, () => Boolean(imagen));
+    }, () => Boolean(imagen), alElegirAnime);
+    Object.keys(TIPO_TEMA).forEach((k) => { if (form.querySelector(`[data-lista="${k}"]`)) activarDesplegableTema(k); });
+    form.addEventListener('focusin', (e) => { if (TIPO_TEMA[e.target.dataset?.lista]) cargarSugerencias(nombreActual()); });
 
     // si tocas el día a mano, ya cuenta como planificado
     $('#dia_emision')?.addEventListener('change', () => { delete form.dataset.diaAuto; });
@@ -293,17 +460,27 @@
     form.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
       e.preventDefault(); // Enter no debe guardar el formulario
-      if (e.target.dataset.lista) anadirALista(e.target);
+      const lista = e.target.dataset.lista || e.target.dataset.url || e.target.dataset.artista;
+      if (lista) anadirALista(form.querySelector(`[data-lista="${lista}"]`), { enfocar: true });
     });
     form.addEventListener('click', (e) => {
+      const alternar = e.target.closest('[data-urlbtn]');
+      if (alternar) return conmutarUrl(alternar.dataset.urlbtn);
       const { k, i } = e.target.dataset;
-      if (k) { listas[k].splice(Number(i), 1); pintarLista(k); }
+      if (k) {
+        const [quitado] = listas[k].splice(Number(i), 1);
+        if (TIPO_TEMA[k]) delete extras[`${TIPO_TEMA[k]}~${quitado}`];
+        pintarLista(k);
+      }
     });
     $('#cancelar').onclick = () => { if (temp) verFicha(); else location.href = urlTemporadas(); };
 
     form.onsubmit = async (e) => {
       e.preventDefault();
-      form.querySelectorAll('[data-lista]').forEach(anadirALista); // lo escrito sin pulsar Enter no se pierde
+      // lo escrito sin pulsar Enter no se pierde; si un tema es de otro anime se cancela el guardado
+      for (const campoLista of form.querySelectorAll('[data-lista]')) {
+        if (!await anadirALista(campoLista)) return;
+      }
       const f = new FormData(form);
       const v = (n) => String(f.get(n) || '').trim();
       if (esAnime && Boolean(v('estacion')) !== Boolean(v('anio'))) return aviso('Indica estación y año de emisión (o deja los dos vacíos).', true);
@@ -315,6 +492,7 @@
         plataformas: [...new Set([...f.getAll('plataforma'), ...v('otra').split(',').map((s) => s.trim()).filter(Boolean)])],
         atributos: Object.fromEntries([...form.querySelectorAll('[data-atributo]')].map((r) => [r.dataset.atributo, Number(r.value)])),
         ...listas,
+        temas_extra: extras,
       };
       ['nombre', 'creador', 'estudio', 'genero', 'tipo', 'episodios', 'estado_emision', 'sinopsis', 'progreso', 'momentos']
         .forEach((n) => { datos[n] = v(n); });
@@ -344,7 +522,7 @@
   }
 
   /* ---------------- autocompletado del nombre (AniList) ---------------- */
-  function activarSugerencias(form, ponerPortada, hayPortada) {
+  function activarSugerencias(form, ponerPortada, hayPortada, alElegirAnime) {
     const campo = $('#nombre');
     const panel = $('#sugerenciasNombre');
     let espera, peticion, resultados = [], marcada = -1, enCurso = 0;
@@ -391,6 +569,7 @@
         form.elements.anio.value = s.anio;
       }
 
+      alElegirAnime?.(s.titulo);
       const tareas = [];
       const sinopsis = form.elements.sinopsis;
       if (s.sinopsis && !sinopsis.value.trim()) {
