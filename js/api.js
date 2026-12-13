@@ -186,6 +186,8 @@
   const sugerirTemas = (anime) => req(`/api/musica/sugerencias?${new URLSearchParams({ anime })}`);
   const sugerirVideos = ({ q, anime, tipo }, opciones = {}) =>
     req(`/api/musica/sugerencias?${new URLSearchParams({ q, anime: anime || '', tipo: tipo || 'OP' })}`, opciones);
+  // URL directa de un vídeo de YouTube (yt-dlp) para el <video> nativo
+  const streamYoutube = (id) => req(`/api/musica/stream?${new URLSearchParams({ id })}`);
   // estado: ok | otro_anime | desconocido
   const validarTema = ({ anime, tema, tipo }) => req(`/api/musica/validar?${new URLSearchParams({ anime, tema, tipo })}`);
   const obtenerFavoritosMusica = () => req('/api/musica/favoritos');
@@ -561,6 +563,7 @@
     buscarMusica,
     sugerirTemas,
     sugerirVideos,
+    streamYoutube,
     validarTema,
     obtenerFavoritosMusica,
     marcarFavoritoMusica,

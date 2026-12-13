@@ -313,6 +313,18 @@ async def api_buscar_musica(anime: str, tema: str = "", tipo: str = "OP", n: Opt
     return res
 
 
+@app.get("/api/musica/stream")
+async def api_stream_musica(id: str):
+    """URL directa (yt-dlp) de un vídeo de YouTube para reproducirlo en el <video> nativo y evitar el bloqueo de incrustación."""
+    try:
+        datos = await musica_service.stream_youtube(id.strip())
+    except musica_service.YtDlpNoDisponible as e:
+        raise HTTPException(status_code=501, detail=str(e))
+    if not datos:
+        raise HTTPException(status_code=404, detail="No se pudo extraer el vídeo con yt-dlp.")
+    return datos
+
+
 @app.get("/api/musica/sugerencias")
 async def api_sugerencias_musica(anime: str = "", q: str = "", tipo: str = "OP"):
     """Sin q: openings y endings oficiales del anime (AnimeThemes). Con q: vídeos de YouTube que encajan con lo escrito."""

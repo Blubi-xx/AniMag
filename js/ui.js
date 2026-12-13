@@ -193,6 +193,7 @@
       const el = document.createElement(soloAudio ? 'audio' : 'video');
       el.src = soloAudio ? f.audio_url : f.video_url;
       el.preload = 'auto';
+      el.referrerPolicy = 'no-referrer'; // googlevideo no necesita (ni siempre acepta) el referer de tu web
       el.volume = volumen;
       if (!soloAudio) { el.playsInline = true; el.controls = true; el.className = 'musica-video'; }
       el.addEventListener('loadedmetadata', () => { if (inicio > 1 && inicio < el.duration - 1) el.currentTime = inicio; ev('meta'); });
@@ -311,7 +312,13 @@
         catch (err) { if (mio === token) { cargando = false; emitir('estado'); alError(err.message); } return; }
       }
       if (mio !== token) return;
-      cargando = false; fuente = f;
+      fuente = f;
+      if (f.fuente === 'youtube' && f.youtube_id) { // primero se intenta el stream directo; el iframe queda de respaldo
+        const directo = await resolverStream(f.youtube_id);
+        if (mio !== token) return;
+        if (directo) fuente = { ...f, stream_url: directo };
+      }
+      cargando = false;
       if (!estado.pista.artista && f.artista) { estado.pista.artista = f.artista; emitir('pista'); guardar(); } // artista de AnimeThemes o del canal
       montar(inicio, reproducir);
     }
@@ -322,9 +329,9 @@
       const host = oculto();
       const mio = idMotor;
       const ev = (e) => { if (mio === idMotor) alEvento(e); }; // los avisos de un motor ya sustituido se ignoran
-      motor = fuente.fuente === 'youtube'
+      motor = fuente.fuente === 'youtube' && !fuente.stream_url
         ? motorYT(fuente.youtube_id, host, visible, inicio, estado.volumen, reproducir, ev)
-        : motorVideo(fuente, host, visible, inicio, estado.volumen, ev);
+        : motorVideo(fuente.stream_url ? { ...fuente, video_url: fuente.stream_url } : fuente, host, visible, inicio, estado.volumen, ev);
       if (reproducir) { motor.play(); vigilarArranque(mio); }
       emitir('estado');
     }
@@ -352,6 +359,23 @@
     }
 
     const sinUrl = new Set();
+    // YouTube por yt-dlp: se reproduce en el <video> nativo (sin bloqueo de incrustación); si falla, vale el iframe
+    const streams = new Map();   // id de YouTube -> { url, hasta }
+    const sinStream = new Set(); // vídeos para los que yt-dlp falló en esta sesión
+    let ytdlpFalta = false;
+    async function resolverStream(id) {
+      if (ytdlpFalta || sinStream.has(id)) return '';
+      const c = streams.get(id);
+      if (c && c.hasta > Date.now()) return c.url;
+      try {
+        const r = await API.streamYoutube(id);
+        streams.set(id, { url: r.url, hasta: Date.now() + 50 * 60 * 1000 }); // 50 min: antes de que caduque la URL
+        return r.url;
+      } catch (err) {
+        if (/no está instalado/.test(err.message)) ytdlpFalta = true; else sinStream.add(id);
+        return '';
+      }
+    }
     const intentoAT = new Set(); // pistas para las que ya se buscó el sustituto en AnimeThemes
     let externo = '';            // enlace de YouTube cuando el vídeo no se puede incrustar y no hay alternativa
     // YouTube no deja incrustar este vídeo: 1) versión limpia de AnimeThemes, 2) otro resultado, 3) siguiente (radio) o botón «Abrir en YouTube»
@@ -386,6 +410,12 @@
     }
     const terminados = new Set(); // motores cuyo final ya se trató (evento y sondeo no pueden saltar dos veces)
     function alError(mensaje) {
+      if (!mensaje && fuente?.stream_url) { // el stream directo falló (URL caducada, 403…): respaldo con el iframe de YouTube
+        sinStream.add(fuente.youtube_id);
+        streams.delete(fuente.youtube_id);
+        fuente = { ...fuente, stream_url: '' };
+        return montar(estado.tiempo, estado.reproduciendo);
+      }
       if (fuente?.fuente === 'youtube' && fuente.alternativas?.length) { // otro resultado de YouTube
         fuente = { ...fuente, youtube_id: fuente.alternativas[0], alternativas: fuente.alternativas.slice(1) };
         return montar(estado.tiempo, estado.reproduciendo);

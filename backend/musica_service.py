@@ -433,6 +433,64 @@ async def sugerencias_youtube(anime: str, q: str, tipo: str) -> list:
     return salida
 
 
+# ---------------------------------------------------------------- stream directo con yt-dlp
+class YtDlpNoDisponible(RuntimeError):
+    """yt-dlp no está instalado en este Python."""
+
+
+_STREAMS: dict = {}            # id de YouTube -> (caduca, datos | None)
+_TTL_STREAM = 3600             # las URL de googlevideo caducan: se reutilizan una hora como máximo
+_TTL_STREAM_FALLO = 600        # un vídeo que falló no se vuelve a intentar durante 10 min
+_SEMAFORO_YTDLP = None
+
+
+def _extraer_con_ytdlp(vid: str) -> dict:
+    """Bloqueante: pide a yt-dlp la URL directa del mejor mp4 progresivo (vídeo+audio), sin descargar nada."""
+    try:
+        import yt_dlp
+    except ImportError as e:
+        raise YtDlpNoDisponible("yt-dlp no está instalado (pip install yt-dlp).") from e
+    opciones = {"format": "best[ext=mp4]/best", "quiet": True, "no_warnings": True, "noplaylist": True,
+                "skip_download": True, "socket_timeout": 10, "extract_flat": False}
+    with yt_dlp.YoutubeDL(opciones) as ydl:
+        info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
+    url = (info or {}).get("url")
+    if not url:  # algunos formatos vienen como lista de partes (vídeo y audio por separado): no sirven para un <video>
+        partes = (info or {}).get("requested_formats") or []
+        if len(partes) == 1:
+            url = partes[0].get("url")
+    if not url:
+        raise ValueError("yt-dlp no devolvió una URL reproducible")
+    return {"url": url, "titulo": info.get("title") or "", "canal": limpiar_canal(info.get("uploader") or info.get("channel") or ""),
+            "duracion": info.get("duration") or 0, "ext": info.get("ext") or ""}
+
+
+async def stream_youtube(vid: str):
+    """URL directa del vídeo de YouTube para el <video> nativo (None si yt-dlp no puede). Caché en memoria de 1 hora."""
+    global _SEMAFORO_YTDLP
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid or ""):
+        return None
+    c = _STREAMS.get(vid)
+    if c and c[0] > time.time():
+        return c[1]
+    if _SEMAFORO_YTDLP is None:
+        _SEMAFORO_YTDLP = asyncio.Semaphore(2)  # yt-dlp es pesado: como mucho dos extracciones a la vez
+    async with _SEMAFORO_YTDLP:
+        c = _STREAMS.get(vid)  # otra petición pudo resolverlo mientras esperaba
+        if c and c[0] > time.time():
+            return c[1]
+        try:
+            datos = await asyncio.wait_for(asyncio.to_thread(_extraer_con_ytdlp, vid), timeout=25)
+        except YtDlpNoDisponible:
+            raise
+        except Exception as e:  # vídeo bloqueado por región, cambio de YouTube, timeout…: se usará el iframe
+            print(f"[Música aviso] yt-dlp {vid}: {type(e).__name__}: {str(e)[:160]}")
+            _STREAMS[vid] = (time.time() + _TTL_STREAM_FALLO, None)
+            return None
+    _STREAMS[vid] = (time.time() + _TTL_STREAM, datos)
+    return datos
+
+
 # ---------------------------------------------------------------- sugerencias y validación
 def _artistas(song: dict) -> str:
     return ", ".join(x.get("name") for x in (song or {}).get("artists") or [] if x.get("name"))
