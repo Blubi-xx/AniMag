@@ -3,11 +3,12 @@
 
 Recorre animag.db, busca las temporadas de obras de tipo «anime» que tienen openings Y endings vacíos, pide sus temas
 oficiales a la API abierta de AnisongDB (POST, a través de cloudscraper para pasar el reto de Cloudflare): título, artista
-y el vídeo TV limpio .webm (HQ o, si no hay, MQ). Si AnisongDB no responde o no tiene el anime, usa AnimeThemes y después
-Jikan (MyAnimeList; sin vídeo, AniMusic lo buscará en YouTube con filtro estricto de versiones TV). Guarda en SQLite:
+y el vídeo TV limpio .webm (HQ o, si no hay, MQ). Si el nombre pide una temporada («T-2», «Season 2», «II»…) primero se
+consulta AniList para obtener el título oficial y nunca se acepta la Temporada 1. Si AnisongDB no responde o no tiene el anime,
+se usa AnimeThemes (Jikan está desactivado aquí). Guarda en SQLite:
   · openings / endings  → lista JSON de títulos (el mismo formato que usa la web)
   · temas_extra         → {"OP~título": {"url": <.webm TV limpio de AnisongDB>, "artista": <cantante/grupo>}, ...}
-                          (con Jikan solo "artista": sin "url" AniMusic busca el vídeo por su cuenta)
+                          (si falta "url", AniMusic busca el vídeo por su cuenta con filtro estricto de versiones TV)
 
 No toca nada más (ni siquiera «actualizado_en», para que no cambie el orden de tus vitrinas) y nunca sobrescribe
 una temporada que ya tenga algún opening o ending. Antes de escribir hace una copia de animag.db.
@@ -63,7 +64,7 @@ def construir(temas: dict):
 
 
 async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print) -> dict:
-    resumen = {"revisadas": 0, "rellenadas": 0, "sin_coincidencia": [], "sin_temas": [], "dudosas": [], "jikan": 0, "anisongdb": 0}
+    resumen = {"revisadas": 0, "rellenadas": 0, "sin_coincidencia": [], "sin_temas": [], "dudosas": [], "animethemes": 0, "anisongdb": 0}
     pendientes = temporadas_pendientes(conn)
     salida(f"{len(pendientes)} temporada(s) de anime sin openings ni endings.")
     for i, f in enumerate(pendientes, 1):
@@ -71,14 +72,14 @@ async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print) -> di
         resumen["revisadas"] += 1
         if not nombre:
             continue
-        try:  # AnisongDB (cloudscraper) y, si no responde o no lo tiene, AnimeThemes y Jikan
-            t = await ms.temas_anime(cliente, nombre)
+        try:  # AniList (título oficial de la temporada) → AnisongDB (cloudscraper) → AnimeThemes; sin Jikan
+            t = await ms.temas_anime(cliente, nombre, jikan=False)
         except Exception as e:  # una consulta fallida no detiene el resto
             salida(f"[{i}/{len(pendientes)}] {nombre}: error ({type(e).__name__}: {e})")
             resumen["sin_coincidencia"].append(nombre)
             continue
         if not t:
-            salida(f"[{i}/{len(pendientes)}] {nombre}: no está en AnisongDB, AnimeThemes ni Jikan")
+            salida(f"[{i}/{len(pendientes)}] {nombre}: no está en AnisongDB ni en AnimeThemes")
             resumen["sin_coincidencia"].append(nombre)
             continue
         if t["parecido"] < minimo:
@@ -90,8 +91,8 @@ async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print) -> di
             salida(f"[{i}/{len(pendientes)}] {nombre}: «{t['anime']}» no tiene temas")
             resumen["sin_temas"].append(nombre)
             continue
-        if t["fuente"] == "jikan":
-            resumen["jikan"] += 1
+        if t["fuente"] == "animethemes":
+            resumen["animethemes"] += 1
         elif t["fuente"] == "anisongdb":
             resumen["anisongdb"] += 1
         con_url = sum(1 for v in extra.values() if v.get("url"))
@@ -127,7 +128,7 @@ async def _principal(args):
     finally:
         conn.close()
     print("\n— Resumen —" + (" (simulación: no se ha guardado nada)" if args.simular else ""))
-    print(f"Revisadas: {r['revisadas']} · Rellenadas: {r['rellenadas']} (AnisongDB: {r['anisongdb']} · Jikan sin vídeo directo: {r['jikan']})")
+    print(f"Revisadas: {r['revisadas']} · Rellenadas: {r['rellenadas']} (AnisongDB: {r['anisongdb']} · AnimeThemes: {r['animethemes']})")
     for titulo, clave in (("No encontradas en ninguna fuente", "sin_coincidencia"), ("Sin temas", "sin_temas"),
                           ("Coincidencia dudosa (omitidas; rellénalas a mano)", "dudosas")):
         if r[clave]:
