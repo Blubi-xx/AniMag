@@ -21,12 +21,58 @@ INCLUDE_ANIMETHEMES = (
     "animesynonyms,animethemes.song.artists,"
     "animethemes.animethemeentries.videos.audio"
 )
+# nombres de relaciones de las versiones más nuevas de la API (por si la anterior se rechaza con 400)
+INCLUDE_ANIMETHEMES_NUEVO = (
+    "synonyms,animethemes.song.performances.artist,"
+    "animethemes.animethemeentries.videos.audio"
+)
 YOUTUBE_RESULTADOS = "https://www.youtube.com/results"
 YOUTUBE_API = "https://www.googleapis.com/youtube/v3/search"
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AniMag/1.0", "Accept-Language": "es,en;q=0.8"}
 
 _CACHE: dict = {}
 _TTL = 6 * 3600
+
+
+# ---------------------------------------------------------------- consulta a la API de AnimeThemes
+_VARIANTES_ANIME = [("/anime", INCLUDE_ANIMETHEMES), ("/anime", INCLUDE_ANIMETHEMES_NUEVO),
+                    ("/api/anime", INCLUDE_ANIMETHEMES), ("/api/anime", INCLUDE_ANIMETHEMES_NUEVO)]
+_VARIANTE_BUENA = None  # la combinación ruta+include que funcionó, para no volver a probar las demás
+
+
+async def _get_json(client, url: str, params: dict):
+    """GET con un reintento si la API limita el ritmo (429). Devuelve (status, json | None)."""
+    r = await client.get(url, params=params)
+    if r.status_code == 429:
+        try:
+            espera = min(float(r.headers.get("Retry-After", 2)), 8.0)
+        except (TypeError, ValueError, AttributeError):
+            espera = 2.0
+        await asyncio.sleep(espera)
+        r = await client.get(url, params=params)
+    if r.status_code != 200:
+        return r.status_code, None
+    try:
+        return 200, r.json()
+    except ValueError:
+        return 200, None
+
+
+async def consultar_anime(client, nombre: str) -> list:
+    """Anime de AnimeThemes que encajan con el nombre, con temas, cantantes y vídeos incluidos.
+    GET /anime?q=<nombre>&include=animethemes.song.artists,animethemes.animethemeentries.videos…; si q no encuentra nada,
+    se prueba filter[name]. Devuelve [] si la API no responde."""
+    global _VARIANTE_BUENA
+    for ruta, include in ([_VARIANTE_BUENA] if _VARIANTE_BUENA else _VARIANTES_ANIME):
+        for filtro in ("q", "filter[name]"):
+            status, datos = await _get_json(client, f"{ANIMETHEMES}{ruta}", {filtro: nombre, "include": include, "page[size]": 8})
+            if status != 200 or datos is None:
+                break  # esta variante no vale: se prueba la siguiente
+            _VARIANTE_BUENA = (ruta, include)
+            animes = datos.get("anime") or datos.get("animes") or []
+            if animes:
+                return animes
+    return []
 
 
 # ---------------------------------------------------------------- texto
@@ -106,7 +152,7 @@ def mejor_tema(themes: list, tema: str, n):
     for th in themes:
         song = th.get("song") or {}
         titulos = [song.get("title"), song.get("title_native")]
-        artistas = [a.get("name") for a in song.get("artists") or []]
+        artistas = _lista_artistas(song)
         p = max((_sim(t, x) for t in textos for x in titulos if x), default=0.0)
         p += 0.15 * max((_sim(t, a) for t in textos for a in artistas if a), default=0.0)
         if numero and _secuencia(th) == numero:
@@ -116,24 +162,28 @@ def mejor_tema(themes: list, tema: str, n):
     return mejor, mejor_p
 
 
+def _sinonimos(a: dict) -> list:
+    return a.get("animesynonyms") or a.get("synonyms") or []
+
+
 def _es_japones(s) -> bool:
     return bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff]", s or ""))
 
 
 def nombres_japoneses(a: dict) -> list:
-    return [x for x in [a.get("name")] + [s.get("text") for s in a.get("animesynonyms") or []] if x and _es_japones(x)]
+    return [x for x in [a.get("name")] + [s.get("text") for s in _sinonimos(a)] if x and _es_japones(x)]
 
 
 async def buscar_animethemes(client, anime: str, tema: str, tipo: str, n=None, contexto=None):
     base = anime_base(anime)
     consultas = [base] + ([anime] if _norm(anime) != _norm(base) else [])
     for q in consultas:
-        r = await client.get(f"{ANIMETHEMES}/anime", params={"q": q, "include": INCLUDE_ANIMETHEMES, "page[size]": 8})
-        if r.status_code != 200:
+        animes = await consultar_anime(client, q)
+        if not animes:
             continue
         mejor = None
-        for a in r.json().get("anime") or []:
-            nombres = [a.get("name")] + [s.get("text") for s in a.get("animesynonyms") or []]
+        for a in animes:
+            nombres = [a.get("name")] + [s.get("text") for s in _sinonimos(a)]
             sim_anime = max((_sim(base, x) for x in nombres if x), default=0.0)
             if sim_anime < 0.55:
                 continue
@@ -163,7 +213,7 @@ async def buscar_animethemes(client, anime: str, tema: str, tipo: str, n=None, c
             "youtube_id": "",
             "alternativas": [],
             "titulo": song.get("title") or tema,
-            "artista": ", ".join(x.get("name") for x in song.get("artists") or [] if x.get("name")),
+            "artista": _artistas(song),
             "slug": th.get("slug") or tipo,
             "anime": a.get("name") or anime,
             "limpio": bool(video.get("nc")),
@@ -492,19 +542,32 @@ async def stream_youtube(vid: str):
 
 
 # ---------------------------------------------------------------- sugerencias y validación
+def _lista_artistas(song: dict) -> list:
+    """Nombres de cantantes/grupos: song.artists (API clásica) o song.performances[].artist (versiones nuevas)."""
+    song = song or {}
+    nombres = [x.get("name") for x in song.get("artists") or [] if x.get("name")]
+    for pf in song.get("performances") or []:
+        n = (pf.get("artist") or {}).get("name")
+        if n and n not in nombres:
+            nombres.append(n)
+    return nombres
+
+
 def _artistas(song: dict) -> str:
-    return ", ".join(x.get("name") for x in (song or {}).get("artists") or [] if x.get("name"))
+    return ", ".join(_lista_artistas(song))
 
 
 def temas_de_anime(a: dict) -> dict:
-    """{'openings': [{titulo, artista}], 'endings': [...]} en orden de aparición."""
+    """{'openings': [{titulo, artista, url, limpio}], 'endings': [...]} en orden de aparición (url = .webm directo)."""
     salida = {"openings": [], "endings": []}
     ordenados = sorted(a.get("animethemes") or [], key=_secuencia)
     for th in ordenados:
         clave = {"OP": "openings", "ED": "endings"}.get(str(th.get("type")).upper())
         song = th.get("song") or {}
         if clave and song.get("title") and song["title"] not in [x["titulo"] for x in salida[clave]]:
-            salida[clave].append({"titulo": song["title"], "artista": _artistas(song)})
+            video = elegir_video(th)  # el mejor: sin créditos, mayor resolución…
+            salida[clave].append({"titulo": song["title"], "artista": _artistas(song),
+                                  "url": video["link"] if video else "", "limpio": bool(video and video.get("nc"))})
     return salida
 
 
@@ -512,7 +575,7 @@ def _mejor_anime(resultados: list, anime: str):
     base = anime_base(anime)
     mejor = None
     for a in resultados:
-        nombres = [a.get("name")] + [s.get("text") for s in a.get("animesynonyms") or []]
+        nombres = [a.get("name")] + [s.get("text") for s in _sinonimos(a)]
         p = max((_sim(base, x) for x in nombres if x), default=0.0)
         # un anime sin temas no sirve; a igualdad gana el nombre más parecido
         if p >= 0.55 and a.get("animethemes") and (mejor is None or p > mejor[0]):
@@ -523,10 +586,8 @@ def _mejor_anime(resultados: list, anime: str):
 async def _anime_en_animethemes(client, anime: str):
     base = anime_base(anime)
     for q in [anime, base] if _norm(anime) != _norm(base) else [base]:
-        r = await client.get(f"{ANIMETHEMES}/anime", params={"q": q, "include": INCLUDE_ANIMETHEMES, "page[size]": 8})
-        if r.status_code != 200:
-            continue
-        m = _mejor_anime(r.json().get("anime") or [], anime)
+        animes = await consultar_anime(client, q)
+        m = _mejor_anime(animes, anime)
         if m:
             return m[1]
     return None
@@ -543,7 +604,7 @@ def evaluar_canciones(songs: list, anime: str, tema: str) -> dict:
             continue
         for th in song.get("animethemes") or []:
             a = th.get("anime") or {}
-            nombres = [a.get("name")] + [s.get("text") for s in a.get("animesynonyms") or []]
+            nombres = [a.get("name")] + [s.get("text") for s in _sinonimos(a)]
             if max((_sim(base, x) for x in nombres if x), default=0.0) >= 0.55:
                 coincidentes.append(song)
             elif a.get("name") and a["name"] not in otros:
