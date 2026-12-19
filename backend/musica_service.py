@@ -361,13 +361,31 @@ def numero_temporada(nombre: str):
     return None
 
 
+_RE_DERIVADO = re.compile(r"\b(?:alternative|spin[\s\-]?off|sd|chibi|mini|recap|recaps)\b", re.I)
+
+
+def palabras_derivado(texto: str) -> set:
+    return {m.group(0).lower().replace(" ", "").replace("-", "") for m in _RE_DERIVADO.finditer(texto or "")}
+
+
+def es_derivado(nombres: list, pedido: str = "", oficiales=()) -> bool:
+    """Spin-off o versión alternativa («Sword Art Online Alternative: Gun Gale Online II», «… SD», «… Recap») que el usuario
+    no pidió: ni su nombre ni el título oficial resuelto llevan esas palabras."""
+    pedidas = palabras_derivado(" ".join([pedido or ""] + list(oficiales or ())))
+    return any(palabras_derivado(x) - pedidas for x in nombres if x)
+
+
 def temporada_ok(nombres: list, n, oficiales=(), pedido: str = "") -> bool:
-    """¿Estos nombres de un anime corresponden a la temporada pedida? Con n>1 nunca vale la Temporada 1."""
+    """¿Estos nombres de un anime corresponden a la temporada pedida? Con n>1 nunca vale la Temporada 1,
+    y nunca valen los spin-offs / versiones alternativas que no se pidieron."""
     nombres = [x for x in nombres if x]
+    if es_derivado(nombres, pedido, oficiales):
+        return False
+    coincide_oficial = any(_sim(o, x) >= 0.9 for o in oficiales for x in nombres)
     if n and n > 1:
-        if any(_sim(o, x) >= 0.9 for o in oficiales for x in nombres):
-            return True
-        return any(n in marcas_temporada(x, True) for x in nombres)
+        return coincide_oficial or any(n in marcas_temporada(x, True) for x in nombres)
+    if coincide_oficial:
+        return True
     # temporada 1: se descarta el anime cuyos nombres declaran todos una temporada posterior
     if nombres and all(marcas_temporada(x) and 1 not in marcas_temporada(x) for x in nombres):
         return False
@@ -414,11 +432,13 @@ def _fecha_anilist(m: dict):
 
 
 def elegir_anilist(medios: list, nombre: str, n: int):
-    """Entrada de AniList que es la temporada n de «nombre»: primero la que declara «Season n» / «n» final / «II»…;
-    si ninguna, la n-ésima serie de TV de la franquicia por fecha de estreno. Nunca devuelve la 1ª."""
+    """Entrada de AniList que es la temporada n de «nombre»: primero la que declara «Season n» / «2nd Season» / «II»…;
+    si ninguna, la n-ésima serie de TV de la franquicia por fecha de estreno («Fairy Tail (2014)»). Nunca devuelve la 1ª
+    ni un spin-off que no se pidió."""
     base = anime_base(nombre)
     tokens_base = set(_norm(base).split())
-    tv = [m for m in medios if m.get("format") in (None, "TV", "TV_SHORT", "ONA")]
+    tv = [m for m in medios if m.get("format") in (None, "TV", "TV_SHORT", "ONA")
+          and not es_derivado(_titulos_anilist(m), nombre)]
     es_primera = lambda m: any(_norm(x) == _norm(base) for x in _titulos_anilist(m))
     posibles = [m for m in tv if not es_primera(m)]
     con_marca = [m for m in posibles if any(n in marcas_temporada(x, True) for x in _titulos_anilist(m))]
@@ -431,36 +451,97 @@ def elegir_anilist(medios: list, nombre: str, n: int):
     return None
 
 
+def elegir_anilist_generico(medios: list, nombre: str):
+    """Para nombres sin temporada (o en español: «Castillo Ambulante»): la entrada cuyo título/sinónimo más se parece."""
+    mejor = None
+    for m in medios:
+        if es_derivado(_titulos_anilist(m), nombre):
+            continue
+        p = max((_sim(nombre, x) for x in _titulos_anilist(m)), default=0.0)
+        if p >= 0.6 and (mejor is None or p > mejor[0]):
+            mejor = (p, m)
+    return mejor[1] if mejor else None
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def variantes_anilist(nombre: str, n) -> list:
+    """Nombres limpios para AniList: «X T-2» → «X 2nd Season», «X Season 2»; «Parte 2» → «Part 2»…"""
+    base = re.sub(r"\s*\bPart \d{1,2}\b", "", anime_base(normalizar_nombre(nombre))).strip() or anime_base(nombre)
+    v = [nombre, normalizar_nombre(nombre)]
+    if n:
+        v += [f"{base} {_ordinal(n)} Season", f"{base} Season {n}", f"{base} Part {n}"]
+    return list(dict.fromkeys(x for x in v if x))
+
+
+async def _anilist_varios(client, textos) -> list:
+    """Resultados de AniList para varias variantes, sin repetir (para en cuanto hay material suficiente)."""
+    vistos, salida = set(), []
+    for t in textos:
+        for m in await _anilist(client, t):
+            clave = (m.get("id"), (m.get("title") or {}).get("romaji"))
+            if clave not in vistos:
+                vistos.add(clave)
+                salida.append(m)
+    return salida
+
+
+def _oficiales_de(m: dict, nombre: str, n) -> list:
+    t = m.get("title") or {}
+    sinonimos = [x for x in (m.get("synonyms") or []) if x and re.search(r"[A-Za-z]", x)]
+    if n:  # un sinónimo que sea el nombre de la 1ª temporada no puede servir para la 2ª
+        sinonimos = [x for x in sinonimos if _norm(x) != _norm(anime_base(nombre))]
+    return list(dict.fromkeys([x for x in (t.get("romaji"), t.get("english")) if x] + sinonimos[:3]))
+
+
+def _armar_consultas(oficiales: list, nombre: str, n) -> list:
+    consultas = []
+    for x in oficiales + [normalizar_nombre(nombre), nombre] + ([anime_base(nombre)] if not n else []):
+        for v in (x, sin_puntuacion(x)):
+            if v and v.lower() not in [q.lower() for q in consultas]:
+                consultas.append(v)
+    return consultas[:10]
+
+
 async def info_anime(client, nombre: str) -> dict:
-    """{'n': temporada pedida | None, 'oficiales': [romaji, english de AniList], 'consultas': [nombres a probar en AnisongDB]}.
-    AniList solo se consulta cuando el nombre pide una temporada posterior a la 1."""
+    """{'n': temporada pedida | None, 'oficiales': títulos de AniList (romaji, english, synonyms), 'consultas': nombres a probar
+    en AnisongDB, 'resuelto': ya se consultó AniList}. Con una temporada posterior a la 1 AniList se consulta de entrada;
+    en el resto de casos solo si la búsqueda directa falla (resolver_oficiales)."""
     clave = ("info", _norm(nombre))
     c = _CACHE.get(clave)
     if c and c[0] > time.time():
         return c[1]
     n = numero_temporada(nombre)
-    normal = normalizar_nombre(nombre)
-    oficiales = []
+    oficiales, resuelto = [], False
     if n:
-        elegido = None
-        for texto in dict.fromkeys([nombre, normal]):
-            try:
-                elegido = elegir_anilist(await _anilist(client, texto), nombre, n)
-            except Exception as e:
-                print(f"[Música aviso] AniList «{texto}»: {type(e).__name__}: {e}")
+        resuelto = True
+        try:
+            elegido = elegir_anilist(await _anilist_varios(client, variantes_anilist(nombre, n)[:4]), nombre, n)
             if elegido:
-                break
-        if elegido:
-            t = elegido.get("title") or {}
-            oficiales = [x for x in (t.get("romaji"), t.get("english")) if x]
-    consultas = []
-    for x in oficiales + [normal, nombre] + ([anime_base(nombre)] if not n else []):
-        for v in (x, sin_puntuacion(x)):
-            if v and v.lower() not in [q.lower() for q in consultas]:
-                consultas.append(v)
-    info = {"n": n, "oficiales": oficiales, "consultas": consultas[:8]}
+                oficiales = _oficiales_de(elegido, nombre, n)
+        except Exception as e:
+            print(f"[Música aviso] AniList «{nombre}»: {type(e).__name__}: {e}")
+    info = {"n": n, "oficiales": oficiales, "resuelto": resuelto, "consultas": _armar_consultas(oficiales, nombre, n)}
     _CACHE[clave] = (time.time() + (_TTL if (oficiales or not n) else 300), info)
     return info
+
+
+async def resolver_oficiales(client, nombre: str, info: dict) -> list:
+    """Búsqueda directa sin éxito (o título en español): pide a AniList los títulos oficiales y devuelve las consultas NUEVAS."""
+    info["resuelto"] = True
+    try:
+        elegido = elegir_anilist_generico(await _anilist_varios(client, variantes_anilist(nombre, info.get("n"))[:2]), nombre)
+    except Exception as e:
+        print(f"[Música aviso] AniList «{nombre}»: {type(e).__name__}: {e}")
+        return []
+    if not elegido:
+        return []
+    info["oficiales"] = _oficiales_de(elegido, nombre, info.get("n"))
+    nuevas = [q for q in _armar_consultas(info["oficiales"], nombre, info.get("n")) if q not in info["consultas"]]
+    info["consultas"] = info["consultas"] + nuevas
+    return nuevas
 
 
 # ---- versiones internacionales y duplicados
@@ -536,13 +617,19 @@ def temas_de_anisongdb(canciones: list, anime: str, info=None):
 
 
 async def temas_anisongdb(client, nombre: str, info=None):
-    """Temas TV de un anime según AnisongDB (None si no lo tiene o no responde). Prueba el título oficial de AniList,
-    el nombre normalizado («T-2» → «Season 2») y la variante sin puntuación."""
+    """Temas TV de un anime según AnisongDB (None si no lo tiene o no responde). Prueba el título oficial de AniList
+    (temporadas), el nombre normalizado («T-2» → «Season 2») y la variante sin puntuación; si la búsqueda directa no
+    encuentra nada, resuelve el título oficial en AniList (títulos en español, «Fairy Tail (2014)»…) y vuelve a buscar."""
     info = info or await info_anime(client, nombre)
-    for q in info["consultas"]:
+    for q in list(info["consultas"]):
         t = temas_de_anisongdb(await consultar_anisongdb(client, q), nombre, info)
         if t:
             return t
+    if not info.get("resuelto"):
+        for q in await resolver_oficiales(client, nombre, info):
+            t = temas_de_anisongdb(await consultar_anisongdb(client, q), nombre, info)
+            if t:
+                return t
     return None
 
 
@@ -1054,7 +1141,7 @@ async def _anime_en_animethemes(client, anime: str, info=None):
     base = anime_base(anime)
     info = info or await info_anime(client, anime)
     consultas = [anime] if info.get("n") else ([anime, base] if _norm(anime) != _norm(base) else [base])  # con «T-2» no se busca el nombre base
-    for q in (info.get("oficiales") or []) + consultas:
+    for q in (info.get("oficiales") or [])[:2] + consultas:
         animes = await consultar_anime(client, q)
         m = _mejor_anime(animes, anime, info)
         if m:
