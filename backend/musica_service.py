@@ -13,10 +13,12 @@ import difflib
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
 
 ANIMETHEMES = "https://api.animethemes.moe"
+JIKAN = "https://api.jikan.moe/v4"
 INCLUDE_ANIMETHEMES = (
     "animesynonyms,animethemes.song.artists,"
     "animethemes.animethemeentries.videos.audio"
@@ -40,16 +42,68 @@ _VARIANTES_ANIME = [("/anime", INCLUDE_ANIMETHEMES), ("/anime", INCLUDE_ANIMETHE
 _VARIANTE_BUENA = None  # la combinación ruta+include que funcionó, para no volver a probar las demás
 
 
+PAUSA_CONSULTAS = 0.0   # segundos mínimos entre consultas a AnimeThemes (rellenar_temas.py lo sube a 0.4)
+_ULTIMA: dict = {}      # host -> instante de la última consulta
+_SCRAPER = None
+_BLOQUEO_SCRAPER = threading.Lock()  # una sesión de requests no es segura entre hilos: las peticiones se turnan
+_AVISADO_CLOUDSCRAPER = False
+_AT_CAIDO_HASTA = 0.0   # tras un fallo de AnimeThemes (503…) se salta durante un rato y se va directo al respaldo
+_PAUSA_CAIDO = 120.0
+
+
+class _SinRespuesta:
+    """Respuesta vacía cuando ni siquiera hubo conexión (equivale a status 0)."""
+    status_code = 0
+    headers: dict = {}
+    text = ""
+
+    def json(self):
+        raise ValueError("sin respuesta")
+
+
+async def _pausa(host: str, minimo: float = 0.0):
+    espera = _ULTIMA.get(host, 0.0) + max(minimo, PAUSA_CONSULTAS) - time.monotonic()
+    if espera > 0:
+        await asyncio.sleep(espera)
+    _ULTIMA[host] = time.monotonic()
+
+
+def _get_cloudscraper(url: str, params: dict):
+    """Bloqueante: GET con cloudscraper, que resuelve el reto de Cloudflare que rechaza a httpx con 503."""
+    global _SCRAPER
+    with _BLOQUEO_SCRAPER:
+        if _SCRAPER is None:
+            import cloudscraper
+            _SCRAPER = cloudscraper.create_scraper()
+        return _SCRAPER.get(url, params=params, timeout=20)
+
+
+async def _peticion_at(client, url: str, params: dict):
+    """GET a api.animethemes.moe con cloudscraper (en un hilo). Sin cloudscraper instalado, usa el cliente normal."""
+    global _AVISADO_CLOUDSCRAPER
+    await _pausa("animethemes")
+    try:
+        return await asyncio.to_thread(_get_cloudscraper, url, params)
+    except ImportError:
+        if not _AVISADO_CLOUDSCRAPER:
+            _AVISADO_CLOUDSCRAPER = True
+            print("[Música aviso] cloudscraper no está instalado (pip install cloudscraper): Cloudflare puede bloquear AnimeThemes.")
+        return await client.get(url, params=params)
+    except Exception as e:  # reto sin resolver, timeout, DNS…
+        print(f"[Música aviso] AnimeThemes (cloudscraper): {type(e).__name__}: {str(e)[:120]}")
+        return _SinRespuesta()
+
+
 async def _get_json(client, url: str, params: dict):
-    """GET con un reintento si la API limita el ritmo (429). Devuelve (status, json | None)."""
-    r = await client.get(url, params=params)
+    """GET a AnimeThemes con un reintento si limita el ritmo (429). Devuelve (status, json | None)."""
+    r = await _peticion_at(client, url, params)
     if r.status_code == 429:
         try:
             espera = min(float(r.headers.get("Retry-After", 2)), 8.0)
         except (TypeError, ValueError, AttributeError):
             espera = 2.0
         await asyncio.sleep(espera)
-        r = await client.get(url, params=params)
+        r = await _peticion_at(client, url, params)
     if r.status_code != 200:
         return r.status_code, None
     try:
@@ -62,12 +116,18 @@ async def consultar_anime(client, nombre: str) -> list:
     """Anime de AnimeThemes que encajan con el nombre, con temas, cantantes y vídeos incluidos.
     GET /anime?q=<nombre>&include=animethemes.song.artists,animethemes.animethemeentries.videos…; si q no encuentra nada,
     se prueba filter[name]. Devuelve [] si la API no responde."""
-    global _VARIANTE_BUENA
+    global _VARIANTE_BUENA, _AT_CAIDO_HASTA
+    if time.time() < _AT_CAIDO_HASTA:
+        return []
     for ruta, include in ([_VARIANTE_BUENA] if _VARIANTE_BUENA else _VARIANTES_ANIME):
         for filtro in ("q", "filter[name]"):
             status, datos = await _get_json(client, f"{ANIMETHEMES}{ruta}", {filtro: nombre, "include": include, "page[size]": 8})
+            if status in (0, 403, 429, 500, 502, 503, 504):  # bloqueo de Cloudflare o API caída: probar otra ruta no sirve
+                _AT_CAIDO_HASTA = time.time() + _PAUSA_CAIDO
+                print(f"[Música aviso] AnimeThemes respondió {status}: uso Jikan durante {int(_PAUSA_CAIDO)} s")
+                return []
             if status != 200 or datos is None:
-                break  # esta variante no vale: se prueba la siguiente
+                break  # esta variante no vale (400/404): se prueba la siguiente
             _VARIANTE_BUENA = (ruta, include)
             animes = datos.get("anime") or datos.get("animes") or []
             if animes:
@@ -618,6 +678,100 @@ def evaluar_canciones(songs: list, anime: str, tema: str) -> dict:
     return {"estado": "desconocido", "titulo": tema, "artista": "", "otros": []}
 
 
+# ---------------------------------------------------------------- respaldo: Jikan (MyAnimeList)
+_RE_TEMA_JIKAN = re.compile(
+    r'^\s*(?:#?\d+\s*:\s*)?["“«](?P<titulo>.+?)["”»]\s+by\s+(?P<artista>.+?)\s*(?:\((?:eps?\.?|episodes?)\s*[^)]*\))?\s*$', re.I)
+
+
+def parsear_tema_jikan(texto: str):
+    """'1: "Haruka Kanata (遥か彼方)" by ASIAN KUNG-FU GENERATION (eps 1-25)' → (título, artista) | None"""
+    t = re.sub(r"\s+", " ", str(texto or "")).strip()
+    if not t:
+        return None
+    m = _RE_TEMA_JIKAN.match(t)
+    if m:
+        titulo, artista = m.group("titulo").strip(), m.group("artista").strip()
+    else:  # sin comillas: «Título by Artista»
+        m = re.match(r"^\s*(?:#?\d+\s*:\s*)?(.+?)\s+by\s+(.+?)\s*(?:\((?:eps?\.?|episodes?)\s*[^)]*\))?\s*$", t, re.I)
+        if not m:
+            titulo, artista = re.sub(r"^\s*#?\d+\s*:\s*", "", t).strip(' "“”'), ""
+        else:
+            titulo, artista = m.group(1).strip(' "“”'), m.group(2).strip()
+    # el título en japonés entre paréntesis al final sobra: «Haruka Kanata (遥か彼方)» → «Haruka Kanata»
+    sin_jp = re.sub(r"\s*\([^)]*[\u3040-\u30ff\u3400-\u9fff][^)]*\)\s*$", "", titulo).strip()
+    titulo = sin_jp or titulo
+    artista = re.sub(r"\s*\([^)]*[\u3040-\u30ff\u3400-\u9fff][^)]*\)\s*$", "", artista).strip()
+    return (titulo, artista) if titulo else None
+
+
+def temas_de_jikan(datos: dict) -> dict:
+    """Respuesta de /anime/{id}/themes (o el objeto «theme» antiguo) → misma forma que temas_de_anime, con url vacía."""
+    datos = (datos or {}).get("data") if isinstance((datos or {}).get("data"), dict) else (datos or {})
+    datos = datos.get("theme") or datos
+    salida = {"openings": [], "endings": []}
+    for clave, destino in (("openings", "openings"), ("endings", "endings")):
+        for crudo in datos.get(clave) or []:
+            p = parsear_tema_jikan(crudo)
+            if p and p[0] not in [x["titulo"] for x in salida[destino]]:
+                salida[destino].append({"titulo": p[0], "artista": p[1], "url": "", "limpio": False})
+    return salida
+
+
+async def _get_jikan(client, ruta: str, params=None):
+    """GET a Jikan con su límite (≈3 consultas/s) y un reintento si responde 429."""
+    for intento in range(2):
+        await _pausa("jikan", 0.45)
+        r = await client.get(f"{JIKAN}{ruta}", params=params)
+        if r.status_code == 429 and intento == 0:
+            await asyncio.sleep(1.5)
+            continue
+        break
+    if r.status_code != 200:
+        return None
+    try:
+        return r.json()
+    except ValueError:
+        return None
+
+
+async def temas_jikan(client, nombre: str):
+    """Openings y endings (título y artista, sin vídeo) de Jikan. → {anime, parecido, openings, endings} | None"""
+    base = anime_base(nombre)
+    datos = await _get_jikan(client, "/anime", {"q": base, "limit": 5, "sfw": "true"})
+    mejor = None
+    for a in (datos or {}).get("data") or []:
+        nombres = [a.get("title"), a.get("title_english"), a.get("title_japanese")] + [x.get("title") for x in a.get("titles") or []]
+        p = max((_sim(base, x) for x in nombres if x), default=0.0)
+        if mejor is None or p > mejor[0]:
+            mejor = (p, a)
+    if not mejor or mejor[0] < 0.55:
+        return None
+    p, a = mejor
+    temas = await _get_jikan(client, f"/anime/{a.get('mal_id')}/themes")
+    t = temas_de_jikan(temas)
+    if not t["openings"] and not t["endings"]:
+        return None
+    return {"anime": a.get("title") or nombre, "parecido": p, "fuente": "jikan", **t}
+
+
+async def temas_anime(client, nombre: str):
+    """Temas oficiales de un anime: AnimeThemes (con vídeo .webm) y, si no responde o no lo tiene, Jikan (sin url)."""
+    try:
+        a = await _anime_en_animethemes(client, nombre)
+    except Exception as e:
+        print(f"[Música aviso] AnimeThemes «{nombre}»: {type(e).__name__}: {e}")
+        a = None
+    if a:
+        nombres = [a.get("name")] + [x.get("text") for x in _sinonimos(a)]
+        parecido = max((_sim(anime_base(nombre), x) for x in nombres if x), default=0.0)
+        return {"anime": a.get("name") or nombre, "parecido": parecido, "fuente": "animethemes", **temas_de_anime(a)}
+    try:
+        return await temas_jikan(client, nombre)
+    except Exception as e:
+        print(f"[Música aviso] Jikan «{nombre}»: {type(e).__name__}: {e}")
+        return None
+
+
 async def sugerencias(anime: str) -> dict:
     clave = ("sug", _norm(anime))
     c = _CACHE.get(clave)
@@ -627,14 +781,14 @@ async def sugerencias(anime: str) -> dict:
     vacio = {"anime": "", "openings": [], "endings": []}
     try:
         async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=UA) as client:
-            a = await _anime_en_animethemes(client, anime)
+            t = await temas_anime(client, anime)
     except Exception as e:
         print(f"[Música aviso] sugerencias: {type(e).__name__}: {e}")
         return vacio
-    if not a:
+    if not t:
         return vacio
-    res = {"anime": a.get("name") or anime, **temas_de_anime(a)}
-    _CACHE[clave] = (time.time() + _TTL, res)
+    res = {k: t[k] for k in ("anime", "fuente", "openings", "endings")}
+    _CACHE[clave] = (time.time() + (_TTL if res["fuente"] == "animethemes" else 600), res)  # lo de Jikan caduca antes: AnimeThemes puede volver
     return res
 
 
@@ -649,12 +803,14 @@ async def validar(anime: str, tema: str, tipo: str) -> dict:
                 if th is not None and p >= 0.75:
                     song = th.get("song") or {}
                     return {"estado": "ok", "titulo": song.get("title") or tema, "artista": _artistas(song), "otros": []}
-            r = await client.get(f"{ANIMETHEMES}/song", params={
+            if time.time() < _AT_CAIDO_HASTA:
+                return {"estado": "desconocido", "titulo": tema, "artista": "", "otros": []}
+            status, datos = await _get_json(client, f"{ANIMETHEMES}/song", {
                 "q": partes_tema(tema)[1][0] if partes_tema(tema)[1] else tema,
                 "include": "artists,animethemes.anime.animesynonyms", "page[size]": 10})
-            if r.status_code != 200:
+            if status != 200 or datos is None:
                 return {"estado": "desconocido", "titulo": tema, "artista": "", "otros": []}
-            return evaluar_canciones(r.json().get("songs") or [], anime, tema)
+            return evaluar_canciones(datos.get("songs") or [], anime, tema)
     except Exception as e:
         print(f"[Música aviso] validar: {type(e).__name__}: {e}")
         return {"estado": "desconocido", "titulo": tema, "artista": "", "otros": []}
