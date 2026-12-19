@@ -181,6 +181,200 @@ def partes_tema(tema: str):
     return numero, salida
 
 
+# ---------------------------------------------------------------- AnisongDB (fuente principal)
+ANISONGDB = "https://anisongdb.com/api/search_request"
+AMQ_WEB = "https://animemusicquiz.com"
+AMQ_CDN = "https://naedist.animemusicquiz.com"   # host de los .webm cuando AnisongDB devuelve solo el nombre del archivo
+_ANISONGDB_CAIDO_HASTA = 0.0
+_RE_TIPO_ANISONG = re.compile(r"^\s*(opening|ending|insert|op|ed)\b\s*#?\s*(\d{1,3})?", re.I)
+_RE_AUDIO = re.compile(r"\.(mp3|ogg|m4a|opus|aac|flac)(?:[?#].*)?$", re.I)
+
+
+def _cuerpo_anisongdb(nombre: str, parcial: bool) -> dict:
+    return {"anime_search_filter": {"search": nombre, "partial_match": parcial},
+            "and_logic": False, "ignore_duplicate": False,
+            "opening_filter": True, "ending_filter": True, "insert_filter": False}
+
+
+def _post_cloudscraper(url: str, cuerpo: dict):
+    """Bloqueante: POST JSON con cloudscraper (pasa el reto de Cloudflare que da 503 a httpx)."""
+    global _SCRAPER
+    with _BLOQUEO_SCRAPER:
+        if _SCRAPER is None:
+            import cloudscraper
+            _SCRAPER = cloudscraper.create_scraper()
+        return _SCRAPER.post(url, json=cuerpo, timeout=25,
+                             headers={"Origin": "https://anisongdb.com", "Referer": "https://anisongdb.com/",
+                                      "Content-Type": "application/json"})
+
+
+async def _peticion_anisongdb(client, cuerpo: dict):
+    global _AVISADO_CLOUDSCRAPER
+    await _pausa("anisongdb")
+    try:
+        return await asyncio.to_thread(_post_cloudscraper, ANISONGDB, cuerpo)
+    except ImportError:
+        if not _AVISADO_CLOUDSCRAPER:
+            _AVISADO_CLOUDSCRAPER = True
+            print("[Música aviso] cloudscraper no está instalado (pip install cloudscraper): Cloudflare puede bloquear las consultas.")
+        return await client.post(ANISONGDB, json=cuerpo, headers={"Origin": "https://anisongdb.com", "Referer": "https://anisongdb.com/"})
+    except Exception as e:
+        print(f"[Música aviso] AnisongDB: {type(e).__name__}: {str(e)[:120]}")
+        return _SinRespuesta()
+
+
+def _lista_de_respuesta(datos) -> list:
+    if isinstance(datos, dict):
+        for k in ("data", "songs", "results", "items"):
+            if isinstance(datos.get(k), list):
+                return datos[k]
+        return []
+    return datos if isinstance(datos, list) else []
+
+
+async def consultar_anisongdb(client, nombre: str) -> list:
+    """Canciones (openings y endings) de los anime que AnisongDB encuentra con ese nombre.
+    Primero búsqueda exacta (partial_match false) y, si no hay coincidencia, parcial (true). [] si no responde."""
+    global _ANISONGDB_CAIDO_HASTA
+    if time.time() < _ANISONGDB_CAIDO_HASTA or not (nombre or "").strip():
+        return []
+    for parcial in (False, True):
+        r = await _peticion_anisongdb(client, _cuerpo_anisongdb(nombre, parcial))
+        if r.status_code == 429:
+            await asyncio.sleep(2.0)
+            r = await _peticion_anisongdb(client, _cuerpo_anisongdb(nombre, parcial))
+        if r.status_code in (0, 403, 429, 500, 502, 503, 504):
+            _ANISONGDB_CAIDO_HASTA = time.time() + _PAUSA_CAIDO
+            print(f"[Música aviso] AnisongDB respondió {r.status_code}: se usan las fuentes de respaldo durante {int(_PAUSA_CAIDO)} s")
+            return []
+        if r.status_code != 200:
+            continue
+        try:
+            canciones = _lista_de_respuesta(r.json())
+        except ValueError:
+            continue
+        if canciones:
+            return canciones
+    return []
+
+
+def url_video_amq(valor) -> str:
+    """URL completa del vídeo a partir de lo que devuelva AnisongDB (URL, ruta «/archivo.webm» o solo el nombre)."""
+    v = str(valor or "").strip()
+    if not v or _RE_AUDIO.search(v):
+        return ""
+    if v.startswith("//"):
+        return "https:" + v
+    if re.match(r"https?://", v, re.I):
+        return v
+    if v.startswith("/"):
+        return AMQ_WEB + v
+    return f"{AMQ_CDN}/{v}"
+
+
+def _video_anisong(c: dict) -> str:
+    """Vídeo TV animado: HQ si existe y, si no, MQ (nunca el audio)."""
+    for clave in ("HQ", "MQ", "hq", "mq", "linkHQ", "linkMQ"):
+        u = url_video_amq(c.get(clave))
+        if u:
+            return u
+    return ""
+
+
+def _tipo_anisong(c: dict):
+    """('OP'|'ED'|None, número) a partir de songType («Opening 1», «Ending 2», «Insert Song»)."""
+    m = _RE_TIPO_ANISONG.match(str(c.get("songType") or ""))
+    if not m:
+        return None, None
+    tipo = {"opening": "OP", "op": "OP", "ending": "ED", "ed": "ED"}.get(m.group(1).lower())
+    return tipo, (int(m.group(2)) if m.group(2) else None)
+
+
+def _nombres_anisong(c: dict) -> list:
+    nombres = [c.get("animeENName"), c.get("animeJPName")]
+    alt = c.get("animeAltName") or []
+    nombres += alt if isinstance(alt, list) else [alt]
+    return [str(x) for x in nombres if x]
+
+
+def temas_de_anisongdb(canciones: list, anime: str):
+    """Elige el anime que mejor encaja con el nombre entre los resultados y devuelve
+    {'anime', 'parecido', 'openings': [{titulo, artista, url, limpio, numero}], 'endings': [...]} (None si ninguno se parece).
+    Las canciones sin vídeo HQ/MQ se omiten: solo interesan las versiones TV con imagen animada."""
+    base = anime_base(anime)
+    grupos: dict = {}
+    for c in canciones or []:
+        if not isinstance(c, dict):
+            continue
+        nombres = _nombres_anisong(c)
+        clave = c.get("annId") or (nombres[0] if nombres else None)
+        if clave is None:
+            continue
+        g = grupos.setdefault(clave, {"nombres": nombres, "canciones": []})
+        g["canciones"].append(c)
+    mejor = None
+    for g in grupos.values():
+        # el nombre completo manda (distingue temporadas); el nombre sin marca de temporada vale algo menos
+        p = max((max(_sim(anime, x), 0.85 * _sim(base, x)) for x in g["nombres"]), default=0.0)
+        if p >= 0.55 and any(_video_anisong(c) for c in g["canciones"]) and (mejor is None or p > mejor[0]):
+            mejor = (p, g)
+    if not mejor:
+        return None
+    p, g = mejor
+    salida = {"anime": g["nombres"][0] if g["nombres"] else anime, "parecido": p, "openings": [], "endings": []}
+    vistos: dict = {}
+    for c in g["canciones"]:
+        tipo, num = _tipo_anisong(c)
+        titulo = str(c.get("songName") or "").strip()
+        url = _video_anisong(c)
+        if not tipo or not titulo or not url:
+            continue
+        clave = (tipo, num, _norm(titulo))
+        if clave in vistos:
+            continue
+        vistos[clave] = 1
+        salida["openings" if tipo == "OP" else "endings"].append(
+            {"titulo": titulo, "artista": str(c.get("songArtist") or "").strip(), "url": url, "limpio": True, "numero": num})
+    for k in ("openings", "endings"):
+        salida[k].sort(key=lambda t: (t["numero"] is None, t["numero"] or 0))
+    return salida if (salida["openings"] or salida["endings"]) else None
+
+
+async def temas_anisongdb(client, nombre: str):
+    """Temas TV de un anime según AnisongDB (None si no lo tiene o no responde)."""
+    base = anime_base(nombre)
+    for q in [nombre] + ([base] if _norm(base) != _norm(nombre) else []):
+        t = temas_de_anisongdb(await consultar_anisongdb(client, q), nombre)
+        if t:
+            return t
+    return None
+
+
+async def buscar_anisongdb(client, anime: str, tema: str, tipo: str, n=None, contexto=None):
+    t = await temas_anisongdb(client, anime)
+    if not t:
+        return None
+    candidatos = t["openings" if tipo == "OP" else "endings"]
+    if not candidatos:
+        return None
+    numero, textos = partes_tema(tema)
+    numero = numero or n
+    mejor, mejor_p = None, 0.0
+    for c in candidatos:
+        p = max((_sim(x, c["titulo"]) for x in textos), default=0.0)
+        if numero and c["numero"] == numero:
+            p += 0.3 if p >= 0.45 else 0.6
+        if p > mejor_p:
+            mejor, mejor_p = c, p
+    if mejor is None or mejor_p < 0.6:  # ni el título ni el número encajan: mejor otra fuente que un vídeo equivocado
+        return None
+    return {
+        "fuente": "anisongdb", "video_url": mejor["url"], "audio_url": "", "youtube_id": "", "alternativas": [],
+        "titulo": mejor["titulo"], "artista": mejor["artista"], "slug": f"{tipo}{mejor['numero'] or ''}",
+        "anime": t["anime"], "limpio": True, "resolucion": 0, "pagina": "", "puntuacion": round(mejor_p, 3),
+    }
+
+
 # ---------------------------------------------------------------- AnimeThemes
 def _puntuar_video(v: dict) -> float:
     pts = 0.0
@@ -298,6 +492,7 @@ def consultas_youtube(anime: str, tema: str, tipo: str, n=None, nativos=()):
     consultas = []
     for nombre in nombres:
         consultas.append(f"{nombre} {tipo}{numero} TV Size official")
+        consultas.append(f"{nombre} {tipo}{numero} creditless")
         if textos:
             consultas.append(f"{nombre} {textos[0]} {tipo} TV Size official")
     vistas, salida = set(), []
@@ -308,7 +503,16 @@ def consultas_youtube(anime: str, tema: str, tipo: str, n=None, nativos=()):
     return salida
 
 
-_MALOS_YT = re.compile(r"react|cover|remix|piano|guitar|amv|karaoke|8d|nightcore|lyric|letra|full ver", re.I)
+_MALOS_YT = re.compile(r"react|remix|piano|guitar|amv|karaoke|8d|nightcore|letra", re.I)
+# filtro estricto: se descarta SIEMPRE lo que contenga estas palabras y se EXIGE una marca de versión TV / sin créditos
+_PROHIBIDO_YT = re.compile(r"full(?![\s\-]*metal)|audio|lyric|cover|topic", re.I)  # «Fullmetal Alchemist» no es una versión Full
+_EXIGIDO_YT = re.compile(r"tv[\s\-_.]*(?:size|ver)|creditless|\bnc[\s\-_.]*(?:op|ed)\b|\bncop|\bnced", re.I)
+
+
+def titulo_yt_valido(titulo: str) -> bool:
+    """Solo versiones TV («TV size») o sin créditos (creditless / NCOP / NCED); nunca Full, audio, lyric, cover ni Topic."""
+    t = titulo or ""
+    return bool(_EXIGIDO_YT.search(t)) and not _PROHIBIDO_YT.search(t)
 
 
 def puntuar_titulo_yt(titulo: str, tema: str, tipo: str) -> float:
@@ -374,6 +578,7 @@ async def buscar_youtube(client, anime: str, tema: str, tipo: str, n=None, nativ
                 encontrados.append((vid, titulo))
         if len(encontrados) >= 3 and any(puntuar_titulo_yt(t, tema, tipo) >= 2.5 for _, t in encontrados):
             break  # ya hay un resultado claramente bueno
+    encontrados = [e for e in encontrados if titulo_yt_valido(e[1])]  # filtro estricto: sin Full/audio/lyric/cover/topic
     if not encontrados:
         return None
     # estable: a igual puntuación se respeta el orden de YouTube
@@ -755,7 +960,14 @@ async def temas_jikan(client, nombre: str):
 
 
 async def temas_anime(client, nombre: str):
-    """Temas oficiales de un anime: AnimeThemes (con vídeo .webm) y, si no responde o no lo tiene, Jikan (sin url)."""
+    """Temas oficiales de un anime: AnisongDB (vídeo TV .webm) y, si no responde o no lo tiene, AnimeThemes y después Jikan (sin url)."""
+    try:
+        t = await temas_anisongdb(client, nombre)
+    except Exception as e:
+        print(f"[Música aviso] AnisongDB «{nombre}»: {type(e).__name__}: {e}")
+        t = None
+    if t:
+        return {"fuente": "anisongdb", **t}
     try:
         a = await _anime_en_animethemes(client, nombre)
     except Exception as e:
@@ -788,7 +1000,7 @@ async def sugerencias(anime: str) -> dict:
     if not t:
         return vacio
     res = {k: t[k] for k in ("anime", "fuente", "openings", "endings")}
-    _CACHE[clave] = (time.time() + (_TTL if res["fuente"] == "animethemes" else 600), res)  # lo de Jikan caduca antes: AnimeThemes puede volver
+    _CACHE[clave] = (time.time() + (_TTL if res["fuente"] in ("anisongdb", "animethemes") else 600), res)  # lo de Jikan caduca antes: AnimeThemes puede volver
     return res
 
 
@@ -836,6 +1048,11 @@ async def buscar(anime: str, tema: str, tipo: str, n=None, url=None, solo=None) 
             if resultado and resultado.get("no_incrustable"):  # la URL no se puede reproducir aquí: se busca el tema
                 resultado = None
                 aviso_url = "La URL manual no se puede incrustar (YouTube lo bloquea); se ha usado una búsqueda."
+        if not resultado:  # fuente principal: AnisongDB (vídeo TV limpio .webm)
+            try:
+                resultado = await buscar_anisongdb(client, anime, tema, tipo, n, contexto)
+            except Exception as e:
+                print(f"[Música aviso] buscar_anisongdb: {type(e).__name__}: {e}")
         if not resultado:
             try:
                 resultado = await buscar_animethemes(client, anime, tema, tipo, n, contexto)
