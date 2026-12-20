@@ -30,7 +30,7 @@
     </article>`;
 
   /* ---------- vista de rejilla ---------- */
-  let filtro = 'todos', texto = '';
+  let filtro = 'todos', texto = '', tipoObra = 'todos';
   function vistaRejilla() {
     M.anclar(null);
     document.title = 'AniMag - AniMusic';
@@ -38,20 +38,24 @@
       <div class="am-barra">
         <h2>AniMusic</h2>
         <input type="search" id="amBuscar" placeholder="Buscar tema o anime…" aria-label="Buscar" value="${esc(texto)}">
-        <div class="segmentos" role="group" aria-label="Filtro">${[['todos', 'Todos'], ['OP', 'Openings'], ['ED', 'Endings'], ['fav', 'Favoritos']]
+        <div class="segmentos" role="group" aria-label="Filtro">${[['todos', 'Ops & Eds'], ['OP', 'Openings'], ['ED', 'Endings'], ['fav', 'Favoritos']]
           .map(([v, t]) => `<button type="button" data-f="${v}" class="${filtro === v ? 'activo' : ''}">${t}</button>`).join('')}</div>
+        <select class="am-select" id="amTipoObra" aria-label="Tipo de obra">${M.ORIGENES
+          .map(([v, t]) => `<option value="${v}" ${tipoObra === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
       </div>
       <div class="am-rejilla" id="amRejilla"></div>`;
     $('#amBuscar').oninput = (e) => { texto = e.target.value; pintarRejilla(); };
+    $('#amTipoObra').onchange = (e) => { tipoObra = e.target.value; pintarRejilla(); };
     app.querySelectorAll('[data-f]').forEach((b) => { b.onclick = () => { filtro = b.dataset.f; app.querySelectorAll('[data-f]').forEach((x) => x.classList.toggle('activo', x === b)); pintarRejilla(); }; });
     pintarRejilla();
   }
   function pintarRejilla() {
     const q = texto.trim().toLowerCase();
     const lista = temas.filter((t) => (filtro === 'todos' || (filtro === 'fav' ? M.esFavorito(t) : t.tipo === filtro))
+      && (tipoObra === 'todos' || t.tipoEntrada === tipoObra)
       && (!q || `${t.titulo} ${t.anime}`.toLowerCase().includes(q)));
     $('#amRejilla').innerHTML = lista.map(tarjeta).join('') || `<p class="suave am-vacio">${
-      !temas.length ? 'Aún no hay openings ni endings: añádelos en los formularios de tus animes.'
+      !temas.length ? 'Aún no hay openings ni endings con enlace: elígelos de las sugerencias o ponles una URL en los formularios de tus animes.'
         : filtro === 'fav' && !q ? 'Todavía no tienes favoritos: pulsa la ★ de cualquier tema.' : 'Sin resultados.'}</p>`;
   }
 

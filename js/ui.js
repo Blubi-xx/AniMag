@@ -120,6 +120,7 @@
     const estado = {
       radio: false, minimizada: false, pista: null, cola: [], indice: 0, tiempo: 0, reproduciendo: false,
       guardado: 0, volumen: 0.8, aleatorio: true, repetir: 'todo', // repetir: 'todo' | 'uno' | 'no'
+      radioTipo: 'todos', radioOrigen: 'todos',   // filtros de la radio: 'todos' | 'OP' | 'ED' y 'todos' | tipo de obra | 'fav'
     };
     try { Object.assign(estado, JSON.parse(localStorage.getItem(CLAVE_ESTADO)) || {}); } catch { /* sin datos previos */ }
 
@@ -138,7 +139,14 @@
     }
 
     const idPista = (temporadaId, tipo, titulo) => `${temporadaId}~${tipo}~${titulo}`;
-    const mini = (p) => ({ id: p.id, temporada_id: p.temporada_id, obra_id: p.obra_id, tipo: p.tipo, titulo: p.titulo, anime: p.anime, portada: p.portada, numero: p.numero, url: p.url || '', artista: p.artista || '' });
+    const mini = (p) => ({ id: p.id, temporada_id: p.temporada_id, obra_id: p.obra_id, tipo: p.tipo, titulo: p.titulo, anime: p.anime, portada: p.portada, numero: p.numero, url: p.url || '', artista: p.artista || '', tipoEntrada: p.tipoEntrada || 'anime' });
+    // «Película», «Películas», «Especiales»… → clave estable para comparar tipos de obra
+    const claveTipo = (x) => {
+      const s = String(x || 'anime').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+      if (s.startsWith('especial')) return 'especial';
+      return s.replace(/s$/, '') || 'anime';
+    };
+    const ORIGENES = [['todos', 'Todos'], ['anime', 'Animes'], ['pelicula', 'Películas'], ['ova', 'OVAs'], ['ona', 'ONAs'], ['especial', 'Especiales']];
     const barajar = (lista) => {
       const a = [...lista];
       for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
@@ -152,8 +160,9 @@
         id: idPista(t.id, tipo, titulo), temporada_id: t.id, obra_id: o.id, tipo, titulo, numero: i + 1,
         url: t.temas_extra?.[`${tipo}~${titulo}`]?.url || '', artista: t.temas_extra?.[`${tipo}~${titulo}`]?.artista || '',
         anime: t.nombre || o.nombre, obra: o.nombre, portada: t.portada || o.temporadas.find((x) => x.portada)?.portada || '',
-        genero: t.genero || '', estrellas: Number(t.estrellas) || 0,
-      })))))).catch((err) => { bibliotecaP = null; throw err; }));
+        genero: t.genero || '', estrellas: Number(t.estrellas) || 0, tipoEntrada: claveTipo(t.tipo),
+        verificado: Boolean(t.temas_extra?.[`${tipo}~${titulo}`]?.url || t.temas_extra?.[`${tipo}~${titulo}`]?.verificado),
+      })).filter((x) => x.verificado))))).catch((err) => { bibliotecaP = null; throw err; })); // sin enlace verificado no hay tema en AniMusic
 
     /* ---------- favoritos ---------- */
     let favoritos = new Set(), favoritosP = null;
@@ -438,9 +447,9 @@
     }
 
     async function reproducir(pista, lista = null) {
-      const todos = await biblioteca();
+      const todos = listaRadio(await biblioteca()); // con la radio activa, solo lo que permiten sus filtros
       if (estado.radio && !estado.aleatorio) { // sin aleatorio: el orden de la cuadrícula de AniMusic, tal cual
-        estado.cola = todos.map(mini);
+        estado.cola = (todos.some((x) => x.id === pista.id) ? todos : [pista, ...todos]).map(mini);
         estado.indice = Math.max(0, estado.cola.findIndex((x) => x.id === pista.id));
         return cargar(pista, { reproducir: true });
       }
@@ -494,7 +503,7 @@
       if (actual) {
         if (estado.aleatorio) { estado.cola = [actual, ...barajar(estado.cola.filter((x) => x.id !== actual.id))]; estado.indice = 0; }
         else { // orden real de la cuadrícula, continuando desde la pista actual
-          const orden = (await biblioteca()).map(mini);
+          const orden = listaRadio(await biblioteca()).map(mini);
           const i = orden.findIndex((x) => x.id === actual.id);
           if (i >= 0) { estado.cola = orden; estado.indice = i; }
         }
@@ -506,15 +515,47 @@
       emitir('estado'); guardar();
     }
 
+    /* ---------- filtros de la radio: tipo (Ops / Eds) y origen (tipo de obra o favoritos) ---------- */
+    const coincideRadio = (p) => (estado.radioTipo === 'todos' || p.tipo === estado.radioTipo)
+      && (estado.radioOrigen === 'todos' || (estado.radioOrigen === 'fav' ? esFavorito(p) : (p.tipoEntrada || 'anime') === estado.radioOrigen));
+    const listaRadio = (lista) => (estado.radio ? lista.filter(coincideRadio) : lista);
+    // reconstruye la cola al instante con los filtros actuales (mezclada si Shuffle está activo; si no, en el orden de la lista)
+    async function aplicarFiltrosRadio() {
+      guardar();
+      if (!estado.radio) { emitir('radio'); return; }
+      let todos;
+      try { todos = await biblioteca(); } catch { return; }
+      const lista = todos.filter(coincideRadio);
+      const actual = estado.pista ? (estado.cola[estado.indice] || estado.pista) : null;
+      if (!lista.length) { aviso('No hay temas con enlace que cumplan esos filtros.', true); emitir('radio'); return; }
+      const sigue = actual && lista.some((x) => x.id === actual.id); // lo que suena y cumple los filtros no se corta
+      if (estado.aleatorio) {
+        estado.cola = [...(sigue ? [actual] : []), ...barajar(lista.filter((x) => x.id !== actual?.id))].map(mini);
+        estado.indice = 0;
+      } else {
+        estado.cola = lista.map(mini);
+        estado.indice = sigue ? Math.max(0, lista.findIndex((x) => x.id === actual.id)) : 0;
+      }
+      emitir('radio');
+      guardar();
+      if (!sigue) await cargar(estado.cola[estado.indice], { reproducir: estado.reproduciendo || !estado.pista });
+    }
+    function filtrarRadio(cambio) { Object.assign(estado, cambio); return aplicarFiltrosRadio(); }
+
     /* ---------- Modo Radio ---------- */
     async function modoRadio(activar) {
       if (activar === estado.radio) return;
       if (activar) {
         let todos;
         try { todos = await biblioteca(); } catch (err) { return aviso(err.message, true); }
-        if (!todos.length) return aviso('Aún no hay openings ni endings en tus formularios.', true);
+        if (!todos.length) return aviso('Aún no hay openings ni endings con enlace en tus formularios.', true);
         Object.assign(estado, { radio: true, minimizada: false });
-        cargarFavoritos();
+        await cargarFavoritos();
+        if (!todos.some(coincideRadio)) { // los filtros guardados no dejan ningún tema: se restablecen
+          Object.assign(estado, { radioTipo: 'todos', radioOrigen: 'todos' });
+          aviso('Ningún tema cumplía los filtros de la radio: se han restablecido.', true);
+        }
+        todos = todos.filter(coincideRadio);
         const orden = (lista, actual) => { // aleatorio: mezcla (lo que suena va primero); si no, orden de la cuadrícula
           if (estado.aleatorio) { estado.cola = [...(actual ? [actual] : []), ...barajar(lista.filter((x) => x.id !== actual?.id))].map(mini); estado.indice = 0; }
           else { estado.cola = lista.map(mini); estado.indice = Math.max(0, lista.findIndex((x) => x.id === actual?.id)); }
@@ -587,6 +628,10 @@
           <div class="rb-derecha">
             <button type="button" class="rb-btn" data-acc="silencio" aria-label="Silenciar" data-campo="icono-vol">${ICONOS.volumen}</button>
             <input type="range" class="rango vol" data-campo="volumen" min="0" max="100" value="80" aria-label="Volumen">
+            <div class="rb-filtros">
+              <select class="am-select rb-select" data-campo="origen" aria-label="Qué reproducir: origen">${[...ORIGENES, ['fav', 'Favoritos']].map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>
+              <div class="rb-tipos" role="radiogroup" aria-label="Qué reproducir: tipo">${[['OP', 'Ops'], ['ED', 'Eds'], ['todos', 'Ops & Eds']].map(([v, t]) => `<label class="rb-radio"><input type="radio" name="rb-tipo" value="${v}"><span class="rb-circulo" aria-hidden="true"></span>${t}</label>`).join('')}</div>
+            </div>
             <button type="button" class="radio-pill" data-acc="radio" aria-pressed="true">Modo Radio: <b>ON</b></button>
           </div>
         </div>`;
@@ -603,6 +648,8 @@
       prog.addEventListener('input', () => { arrastrando = true; prog.style.setProperty('--p', `${prog.value / 10}%`); $c('t0').textContent = hhmm(prog.value / 1000 * (motor?.duracion() || 0)); });
       prog.addEventListener('change', () => { arrastrando = false; const d = motor?.duracion() || 0; if (d) buscar(prog.value / 1000 * d); });
       $c('volumen').addEventListener('input', (e) => establecerVolumen(e.target.value / 100));
+      $c('origen').addEventListener('change', (e) => filtrarRadio({ radioOrigen: e.target.value }));
+      raiz.querySelectorAll('input[name="rb-tipo"]').forEach((r) => r.addEventListener('change', () => { if (r.checked) filtrarRadio({ radioTipo: r.value }); }));
       pintarBarra('radio');
     }
 
@@ -644,6 +691,8 @@
       const rep = raiz.querySelector('[data-acc="repetir"]');
       rep.innerHTML = estado.repetir === 'uno' ? ICONOS.repetirUno : ICONOS.repetir;
       rep.classList.toggle('activo', estado.repetir !== 'no');
+      $c('origen').value = estado.radioOrigen;
+      raiz.querySelectorAll('input[name="rb-tipo"]').forEach((r) => { r.checked = r.value === estado.radioTipo; });
       raiz.querySelectorAll('.radio-pill').forEach((b) => { b.querySelector('b').textContent = estado.radio ? 'ON' : 'OFF'; b.setAttribute('aria-pressed', String(estado.radio)); });
       if ('mediaSession' in navigator && p) {
         navigator.mediaSession.metadata = new MediaMetadata({ title: p.titulo, artist: p.anime, artwork: p.portada ? [{ src: p.portada }] : [] });
@@ -676,7 +725,7 @@
     }
 
     return {
-      estado, suscribir, biblioteca, cargarFavoritos, esFavorito, alternarFavorito, idPista,
+      estado, suscribir, biblioteca, cargarFavoritos, esFavorito, alternarFavorito, idPista, claveTipo, ORIGENES, filtrarRadio,
       reproducir, alternarPausa, siguiente, anterior, buscar, establecerVolumen, modoRadio, minimizar,
       anclar, retenerReanudacion, reanudar, arrancar,
       externo: () => externo, sonando: () => sonando, cargando: () => cargando, tiempo: () => estado.tiempo, duracion: () => motor?.duracion() || 0,

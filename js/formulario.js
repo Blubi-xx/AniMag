@@ -113,9 +113,15 @@
       const etiqueta = k === 'personajes' ? 'ul' : 'ol';
       // openings y endings abren la pista en AniMusic
       const tipoTema = TIPO_TEMA[k];
-      const item = (x) => (tipoTema
-        ? `<li><a class="tema-enlace" href="animusic.html?pista=${encodeURIComponent(`${temp.id}~${tipoTema}~${x}`)}" title="Escuchar en AniMusic">${esc(x)}</a>${temp.temas_extra?.[`${tipoTema}~${x}`]?.artista ? ` by ${esc(temp.temas_extra[`${tipoTema}~${x}`].artista)}` : ''}</li>`
-        : `<li>${esc(x)}</li>`);
+      const item = (x) => {
+        if (!tipoTema) return `<li>${esc(x)}</li>`;
+        const extra = temp.temas_extra?.[`${tipoTema}~${x}`] || {};
+        const por = extra.artista ? ` by ${esc(extra.artista)}` : '';
+        // con enlace verificado (sugerencia o URL manual) abre AniMusic; si no, es solo texto
+        return extra.url || extra.verificado
+          ? `<li><a class="tema-enlace" href="animusic.html?pista=${encodeURIComponent(`${temp.id}~${tipoTema}~${x}`)}" title="Escuchar en AniMusic">${esc(x)}</a>${por}</li>`
+          : `<li>${esc(x)}${por}</li>`;
+      };
       return `<div class="field"><span class="etq">${etq}</span>${temp[k]?.length
         ? `<${etiqueta} class="dato-lista">${temp[k].map(item).join('')}</${etiqueta}>` : '<p class="dato">—</p>'}</div>`;
     };
@@ -202,6 +208,7 @@
     const extras = { ...(d.temas_extra || {}) }; // «OP~título» → { url, artista }
     let sug = { openings: [], endings: [] };       // temas oficiales de AnimeThemes para el anime actual
     let sugDe = '';
+    const elegidos = {};                           // lista → sugerencia oficial elegida (se recuerda hasta pulsar Enter)
     const nombreActual = () => ($('#nombre')?.value || '').trim() || obra.nombre;
 
     const listaEdicion = ([k, etq]) => (TIPO_TEMA[k] ? `<div class="field ancho"><label for="n-${k}">${etq}</label>
@@ -312,11 +319,12 @@
       return sug;
     };
     // añade el tema a la lista (sin validar); devuelve false si ya estaba
-    const agregar = (k, { titulo, artista = '', url = '' }) => {
+    // verificado: el tema viene de una sugerencia (AnimeThemes / AnisongDB / YouTube) o tiene URL manual → aparece en AniMusic
+    const agregar = (k, { titulo, artista = '', url = '', verificado = false }) => {
       const tipo = TIPO_TEMA[k];
       if (listas[k].some((x) => x.toLowerCase() === titulo.toLowerCase())) return false;
       listas[k].push(titulo);
-      if (tipo && (url || artista)) extras[`${tipo}~${titulo}`] = { ...(url && { url }), ...(artista && { artista }) };
+      if (tipo && (url || artista || verificado)) extras[`${tipo}~${titulo}`] = { ...(url && { url }), ...(artista && { artista }), ...((url || verificado) && { verificado: true }) };
       pintarLista(k);
       return true;
     };
@@ -333,7 +341,7 @@
       const tipo = TIPO_TEMA[k];
       const campoUrl = tipo ? form.querySelector(`[data-url="${k}"]`) : null;
       const campoArtista = tipo ? form.querySelector(`[data-artista="${k}"]`) : null;
-      const url = campoUrl && !campoUrl.hidden ? campoUrl.value.trim() : '';
+      let url = campoUrl && !campoUrl.hidden ? campoUrl.value.trim() : '';
       let artista = campoArtista ? campoArtista.value.trim() : '';
       if (tipo && !artista) { // «HIBANA by MindaRyn» escrito de una vez se separa solo
         const m = v.match(/^(.+?)\s+by\s+(.+)$/i);
@@ -342,6 +350,10 @@
       if (url && !/^https?:\/\/\S+$/i.test(url)) { aviso('La URL debe empezar por http:// o https://', true); return false; }
       if (listas[k].some((x) => x.toLowerCase() === v.toLowerCase())) { input.value = ''; limpiarFila(k); return true; }
       artista ||= sug[k]?.find((s) => s.titulo.toLowerCase() === v.toLowerCase())?.artista || '';
+      // ¿viene de una sugerencia oficial elegida (y no retocada)? Entonces su enlace queda verificado
+      const oficial = tipo && elegidos[k] && elegidos[k].titulo.toLowerCase() === v.toLowerCase() ? elegidos[k] : null;
+      const verificado = Boolean(url || oficial);
+      if (oficial && !url) url = oficial.url || '';
       if (tipo && esAnime && !url) { // sin URL propia, se comprueba que el tema sea de este anime
         input.disabled = true;
         try {
@@ -356,7 +368,8 @@
           if (enfocar) input.focus();
         }
       }
-      agregar(k, { titulo: v, artista, url });
+      agregar(k, { titulo: v, artista, url, verificado });
+      delete elegidos[k];
       input.value = '';
       limpiarFila(k);
       return true;
@@ -396,7 +409,8 @@
         campo.value = s.titulo;
         form.querySelector(`[data-artista="${k}"]`).value = s.artista || '';
         const campoUrl = form.querySelector(`[data-url="${k}"]`);
-        if (s.fuente === 'yt') { conmutarUrl(k, true, false); campoUrl.value = s.url; } else conmutarUrl(k, false);
+        if (s.fuente === 'yt') { conmutarUrl(k, true, false); campoUrl.value = s.url; delete elegidos[k]; }
+        else { conmutarUrl(k, false); elegidos[k] = { titulo: s.titulo, url: s.url || '' }; }
         campo.focus();
         campo.setSelectionRange(campo.value.length, campo.value.length);
       }
@@ -430,7 +444,7 @@
       let total = 0;
       Object.entries(TIPO_TEMA).forEach(([k, tipo]) => {
         (r[k] || []).forEach((s) => {
-          if (agregar(k, { titulo: s.titulo, artista: s.artista })) total += 1;
+          if (agregar(k, { titulo: s.titulo, artista: s.artista, url: s.url || '', verificado: true })) total += 1;
         });
       });
       if (total) aviso(`Openings y endings añadidos desde AnimeThemes (${total}).`);

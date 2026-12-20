@@ -101,7 +101,8 @@ def init_db():
 
 
 def _limpiar_temas_extra(extra, openings, endings):
-    """Deja solo {«OP~título»: {url, artista}} de temas que siguen en las listas (renombrar o borrar un tema limpia su dato)."""
+    """Deja solo {«OP~título»: {url, artista, verificado}} de temas que siguen en las listas (renombrar o borrar un tema limpia su dato).
+    «verificado»: el tema se eligió de las sugerencias (AnimeThemes / AnisongDB / YouTube); sin url ni verificado es solo texto."""
     vivos = {f"OP~{t}" for t in openings or []} | {f"ED~{t}" for t in endings or []}
     limpio = {}
     if isinstance(extra, dict):
@@ -109,8 +110,9 @@ def _limpiar_temas_extra(extra, openings, endings):
             if clave in vivos and isinstance(v, dict):
                 url = str(v.get("url") or "").strip()[:600]
                 artista = str(v.get("artista") or "").strip()[:200]
-                if url or artista:
-                    limpio[clave] = {k: x for k, x in (("url", url), ("artista", artista)) if x}
+                verificado = bool(v.get("verificado"))
+                if url or artista or verificado:
+                    limpio[clave] = {k: x for k, x in (("url", url), ("artista", artista), ("verificado", True if verificado else "")) if x}
     return limpio
 
 
