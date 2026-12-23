@@ -377,7 +377,7 @@ def variantes_busqueda(nombre: str, info=None) -> list:
     base = anime_base(nombre)
     candidatos = list(info.get("oficiales") or [])[:3] + [normalizar_nombre(nombre)]
     if n:  # con «T-2» ni el nombre sin temporada ni el crudo valen (darían la 1ª o nada)
-        candidatos += variantes_temporada(base, n, parte)[:4]
+        candidatos += variantes_temporada(base, n, parte)[:6 if parte else 4]
     elif parte:  # «Parte 2» a secas: temporada 1, parte 2 (el nombre sin parte daría la parte 1)
         candidatos += variantes_parte(base, parte)
     else:
@@ -551,7 +551,7 @@ def _nombres_anisong(c: dict) -> list:
 
 # ---- temporadas: nombres normalizados, AniList y guardia contra la Temporada 1
 ANILIST = "https://graphql.anilist.co"
-_ANILIST_Q = ("query($s:String){Page(perPage:12){media(search:$s,type:ANIME,sort:SEARCH_MATCH){"
+_ANILIST_Q = ("query($s:String,$f:[MediaFormat]){Page(perPage:15){media(search:$s,type:ANIME,format_in:$f,sort:SEARCH_MATCH){"
               "id idMal status format popularity seasonYear startDate{year month day} title{romaji english native} synonyms}}}")
 _ROMANOS = {"ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8}
 _RE_T = re.compile(r"\b(?:T|S)[-\s]?(\d{1,2})\b", re.I)
@@ -636,15 +636,16 @@ def variantes_temporada(base: str, n: int, parte=None) -> list:
     if n in _ROMANO_DE:
         v.append(f"{base} {_ROMANO_DE[n]}")
     v.append(f"{base} {n}")
-    if parte:
-        v = [f"{base} {_ordinal(n)} Season Part {parte}", f"{base} Season {n} Part {parte}", f"{base} Part {parte}",
+    if parte:  # AniList/MAL escriben a veces «2nd Season - Part 2» (con guion)
+        v = [f"{base} {_ordinal(n)} Season - Part {parte}", f"{base} {_ordinal(n)} Season Part {parte}",
+             f"{base} Season {n} - Part {parte}", f"{base} Season {n} Part {parte}", f"{base} Part {parte}",
              f"{base} {_ordinal(parte)} Cour"] + v
     return v
 
 
 def variantes_parte(base: str, parte: int) -> list:
     """«Spy x Family Parte 2» (sin T-n) = temporada 1, parte 2: «Part 2», «Season 1 Part 2», «2nd Cour»."""
-    return [f"{base} Part {parte}", f"{base} Season 1 Part {parte}", f"{base} {_ordinal(parte)} Cour"]
+    return [f"{base} Part {parte}", f"{base} Season 1 Part {parte}", f"{base} - Part {parte}", f"{base} {_ordinal(parte)} Cour"]
 
 
 def _variantes_pelicula(x: str) -> list:
@@ -674,7 +675,7 @@ def es_derivado(nombres: list, pedido: str = "", oficiales=()) -> bool:
     return any(palabras_derivado(x) - pedidas for x in nombres if x)
 
 
-def temporada_ok(nombres: list, n, oficiales=(), pedido: str = "") -> bool:
+def temporada_ok(nombres: list, n, oficiales=(), pedido: str = "", compartida: bool = False) -> bool:
     """¿Estos nombres de un anime corresponden a la temporada pedida? Con n>1 nunca vale la Temporada 1,
     y nunca valen los spin-offs / versiones alternativas que no se pidieron."""
     nombres = [x for x in nombres if x]
@@ -686,11 +687,14 @@ def temporada_ok(nombres: list, n, oficiales=(), pedido: str = "") -> bool:
     parte = numero_parte(pedido)
     if parte:  # «X Parte 2» = temporada 1, parte 2: vale «Part 2» / «2nd Cour», no la parte 1 ni una temporada posterior
         solo = lambda x: marcas_temporada(x, False, partes=False)
-        if coincide_oficial:
+        if any(_norm(o) == _norm(x) for o in oficiales for x in nombres):  # coincidencia exacta (la contenida no basta: «Spy × Family» ⊂ «… Part 2»)
             return True
         if nombres and all(solo(x) and 1 not in solo(x) for x in nombres):
             return False
-        return any(parte in _marcas_parte(x) for x in nombres)
+        if any(parte in _marcas_parte(x) for x in nombres):
+            return True
+        # compartida (AnisongDB): ficha que agrupa la temporada entera sin «Part N»; luego se queda con la segunda mitad
+        return compartida and any(not _marcas_parte(x) for x in nombres)
     if coincide_oficial:
         return True
     # temporada 1: se descarta el anime cuyos nombres declaran todos una temporada posterior
@@ -704,14 +708,24 @@ def temporada_ok(nombres: list, n, oficiales=(), pedido: str = "") -> bool:
 _ANILIST_CAIDO_HASTA = 0.0
 
 
-async def _anilist(client, texto: str) -> list:
+async def _anilist(client, texto: str, pedido: str = "") -> list:
+    """Búsqueda en AniList. Si el título pedido no habla de cortos / OVA / especiales / ONA se filtra por format_in [TV, MOVIE]
+    (los cortos «Break Time» llenan la lista y desplazan a la serie); si así no sale nada, segunda pasada sin filtro."""
+    formatos = None if _RE_FORMATO_ESPECIAL.search(pedido or "") else ["TV", "MOVIE"]
+    medios = await _anilist_una(client, texto, formatos)
+    if not medios and formatos:
+        medios = await _anilist_una(client, texto, None)
+    return medios
+
+
+async def _anilist_una(client, texto: str, formatos=None) -> list:
     global _ANILIST_CAIDO_HASTA
     if time.time() < _ANILIST_CAIDO_HASTA:
         return []
     for intento in range(2):
         await _pausa("anilist", 0.8)
         try:
-            r = await client.post(ANILIST, json={"query": _ANILIST_Q, "variables": {"s": texto}})
+            r = await client.post(ANILIST, json={"query": _ANILIST_Q, "variables": {"s": texto, "f": formatos}})
         except Exception as e:
             print(f"[Música aviso] AniList: {type(e).__name__}: {str(e)[:100]}")
             _ANILIST_CAIDO_HASTA = time.time() + 60
@@ -844,7 +858,7 @@ def variantes_anilist(nombre: str, n, parte=None) -> list:
     """Nombres limpios para AniList: «X T-2» → «X 2nd Season», «X Season 2»; «Parte 2» → «Part 2»; películas sin «Movie N:»…"""
     base = re.sub(r"\s*\bPart \d{1,2}\b", "", anime_base(normalizar_nombre(nombre))).strip() or anime_base(nombre)
     if n:
-        v = [normalizar_nombre(nombre)] + variantes_temporada(base, n, parte)[:3] + [f"{base} Part {n}"]
+        v = [normalizar_nombre(nombre)] + variantes_temporada(base, n, parte)[:4 if parte else 3] + [f"{base} Part {n}"]
     elif parte:
         v = variantes_parte(base, parte) + [normalizar_nombre(nombre)]
     else:
@@ -916,7 +930,7 @@ async def _resolver_medio(client, nombre: str, n, parte, jikan: bool = True):
         if fuente == "jikan":
             textos = textos[:2]
         for t in textos:
-            nuevos = await (_anilist(client, t) if fuente == "anilist" else _jikan_medios(client, t))
+            nuevos = await (_anilist(client, t, nombre) if fuente == "anilist" else _jikan_medios(client, t))
             respondio = respondio or bool(nuevos)
             _acumular(medios, nuevos)
             m, p = elegir()
@@ -1051,7 +1065,7 @@ def temas_de_anisongdb(canciones: list, anime: str, info=None):
         g["canciones"].append(c)
     mejor = None
     for g in grupos.values():
-        if not temporada_ok(g["nombres"], n, oficiales, anime):
+        if not temporada_ok(g["nombres"], n, oficiales, anime, compartida=True):
             continue  # p. ej. «T-2» nunca recibe los temas de la Temporada 1
         # el nombre completo manda (distingue temporadas); el nombre sin marca de temporada vale algo menos
         p = max((max(_sim(anime, x), _sim(normalizar_nombre(anime), x), *(_sim(o, x) for o in oficiales),
@@ -1062,10 +1076,27 @@ def temas_de_anisongdb(canciones: list, anime: str, info=None):
         return None
     p, g = mejor
     elegidas: dict = {}
+    parte = numero_parte(anime)
+    segunda_mitad = None
+    if parte and not any(parte in _marcas_parte(x) for x in g["nombres"]):
+        # la ficha agrupa la temporada entera («Spy × Family» con OP1/OP2, ED1/ED2): para «Parte 2» solo valen los temas de la
+        # segunda mitad (numero >= parte; si no hay tantos, la mitad superior)
+        numeros: dict = {}
+        for c in g["canciones"]:
+            tipo, num = _tipo_anisong(c)
+            if tipo and num and _video_anisong(c) and not es_version_internacional(c):
+                numeros.setdefault(tipo, set()).add(num)
+        segunda_mitad = {}
+        for tipo, nums in numeros.items():
+            orden = sorted(nums)
+            if len(orden) >= 2:
+                segunda_mitad[tipo] = {x for x in orden if x >= parte} or set(orden[len(orden) // 2:])
     for c in g["canciones"]:
         tipo, num = _tipo_anisong(c)
         titulo = str(c.get("songName") or "").strip()
         if not tipo or not titulo or not _video_anisong(c) or es_version_internacional(c):
+            continue
+        if segunda_mitad and tipo in segunda_mitad and num not in segunda_mitad[tipo]:
             continue
         rango = (0 if c.get("HQ") else 1, _id_cancion(c))  # mejor HQ; a igualdad, la más antigua (la original)
         actual = elegidas.get((tipo, num))
