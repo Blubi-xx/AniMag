@@ -54,9 +54,9 @@
     const lista = temas.filter((t) => (filtro === 'todos' || (filtro === 'fav' ? M.esFavorito(t) : t.tipo === filtro))
       && (tipoObra === 'todos' || t.tipoEntrada === tipoObra)
       && (!q || `${t.titulo} ${t.anime}`.toLowerCase().includes(q)));
-    $('#amRejilla').innerHTML = lista.map(tarjeta).join('') || `<p class="suave am-vacio">${
+    UI.tramos($('#amRejilla'), lista.length ? lista.map(tarjeta) : [`<p class="suave am-vacio">${
       !temas.length ? 'Aún no hay openings ni endings con enlace: elígelos de las sugerencias o ponles una URL en los formularios de tus animes.'
-        : filtro === 'fav' && !q ? 'Todavía no tienes favoritos: pulsa la ★ de cualquier tema.' : 'Sin resultados.'}</p>`;
+        : filtro === 'fav' && !q ? 'Todavía no tienes favoritos: pulsa la ★ de cualquier tema.' : 'Sin resultados.'}</p>`], 48);
   }
 
   /* ---------- vista de reproductor ---------- */

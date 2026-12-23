@@ -88,10 +88,14 @@ def init_db():
             "tomos": "TEXT DEFAULT ''",
             "tomos_leidos": "INTEGER DEFAULT 0",
             "temas_extra": "TEXT DEFAULT '{}'",  # URL manual y artista de cada opening/ending
+            "completado_en": "TEXT DEFAULT ''",  # cuándo pasó a «Completado» (no cambia al editar otros datos)
         }
         for columna, definicion in nuevas.items():
             if columna not in existentes:
                 conn.execute(f"ALTER TABLE temporadas ADD COLUMN {columna} {definicion}")
+                if columna == "completado_en":
+                    # lo ya completado conserva como fecha la de su último guardado (lo mejor que se sabe)
+                    conn.execute("UPDATE temporadas SET completado_en = actualizado_en WHERE progreso = 'Completado'")
                 if columna == "tomos":
                     # hasta ahora el total de tomos de un manga se guardaba en «duracion»: se copia una sola vez
                     conn.execute(
@@ -146,14 +150,23 @@ def obtener_obras(tipo_obra=None):
                 "SELECT * FROM obras ORDER BY creado_en ASC"
             ).fetchall()
 
+        # una sola consulta para todas las temporadas (antes: una por obra)
+        ids = [o["id"] for o in obras_rows]
+        por_obra = {i: [] for i in ids}
+        if tipo_obra:
+            temps_rows = conn.execute(
+                "SELECT * FROM temporadas WHERE obra_id IN (SELECT id FROM obras WHERE tipo_obra = ?) ORDER BY rowid ASC",
+                (tipo_obra,),
+            ).fetchall()
+        else:
+            temps_rows = conn.execute("SELECT * FROM temporadas ORDER BY rowid ASC").fetchall()
+        for t in temps_rows:
+            if t["obra_id"] in por_obra:
+                por_obra[t["obra_id"]].append(_fila_a_temporada(t))
         resultado = []
         for o_row in obras_rows:
             obra = dict(o_row)
-            temps_rows = conn.execute(
-                "SELECT * FROM temporadas WHERE obra_id = ? ORDER BY rowid ASC",
-                (obra["id"],),
-            ).fetchall()
-            obra["temporadas"] = [_fila_a_temporada(t) for t in temps_rows]
+            obra["temporadas"] = por_obra[obra["id"]]
             resultado.append(obra)
         return resultado
 
@@ -222,6 +235,18 @@ def guardar_temporada(obra_id, datos, conservar_fecha=False):
         else:
             d = datos
 
+        ahora = datetime.utcnow().isoformat()
+        progreso_nuevo = d.get("progreso", "Pendiente")
+        if progreso_nuevo != "Completado":
+            completado_en = ""
+        elif conservar_fecha:  # importación: se respeta lo que traía la copia
+            completado_en = d.get("completado_en") or d.get("actualizado_en") or ahora
+        elif previa and previa["progreso"] == "Completado":
+            # ya estaba completado: editar una nota o la puntuación NO cambia cuándo se terminó
+            completado_en = previa["completado_en"] or previa["actualizado_en"] or ahora
+        else:
+            completado_en = ahora  # pasa a «Completado» en este guardado
+
         campos = (
             obra_id,
             d.get("nombre", ""),
@@ -253,6 +278,7 @@ def guardar_temporada(obra_id, datos, conservar_fecha=False):
             str(d.get("tomos", "") or ""),
             int(d.get("tomos_leidos", 0) or 0),
             json.dumps(_limpiar_temas_extra(d.get("temas_extra"), d.get("openings"), d.get("endings")), ensure_ascii=False),
+            completado_en,
         )
 
         if previa:
@@ -263,7 +289,7 @@ def guardar_temporada(obra_id, datos, conservar_fecha=False):
                     temporada=?, episodios=?, episodios_vistos=?, duracion=?, estado_emision=?,
                     temporada_emision=?, dia_emision=?, fecha_inicio_emision=?, anio_publicacion=?,
                     sinopsis=?, progreso=?, plataformas=?, atributos=?, personajes=?, openings=?,
-                    endings=?, momentos=?, portada=?, estrellas=?, editorial_espana=?, actualizado_en=?, tomos=?, tomos_leidos=?, temas_extra=?
+                    endings=?, momentos=?, portada=?, estrellas=?, editorial_espana=?, actualizado_en=?, tomos=?, tomos_leidos=?, temas_extra=?, completado_en=?
                 WHERE id=?
                 """,
                 (*campos, temp_id),
@@ -277,8 +303,8 @@ def guardar_temporada(obra_id, datos, conservar_fecha=False):
                     temporada, episodios, episodios_vistos, duracion, estado_emision,
                     temporada_emision, dia_emision, fecha_inicio_emision, anio_publicacion,
                     sinopsis, progreso, plataformas, atributos, personajes, openings,
-                    endings, momentos, portada, estrellas, editorial_espana, actualizado_en, tomos, tomos_leidos, temas_extra
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    endings, momentos, portada, estrellas, editorial_espana, actualizado_en, tomos, tomos_leidos, temas_extra, completado_en
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (temp_id, *campos),
             )

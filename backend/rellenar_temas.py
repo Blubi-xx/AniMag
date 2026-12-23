@@ -5,7 +5,8 @@ Recorre animag.db, busca las temporadas de obras de tipo «anime» que tienen op
 oficiales a la API abierta de AnisongDB (POST, a través de cloudscraper para pasar el reto de Cloudflare): título, artista
 y el vídeo TV limpio .webm (HQ o, si no hay, MQ). Si el nombre pide una temporada («T-2», «Season 2», «II»…) primero se
 consulta AniList para obtener el título oficial y nunca se acepta la Temporada 1. Si AnisongDB no responde o no tiene el anime,
-se usa AnimeThemes (Jikan está desactivado aquí). Guarda en SQLite:
+se usa AnimeThemes: primero por el id de MyAnimeList resuelto en AniList/Jikan y, si no, por título limpio. Los animes aún sin emitir
+se marcan «Sin emitir / Sin temas aún» y no se tocan (Jikan no se usa para los temas aquí). Guarda en SQLite:
   · openings / endings  → lista JSON de títulos (el mismo formato que usa la web)
   · temas_extra         → {"OP~título": {"url": <.webm TV limpio de AnisongDB>, "artista": <cantante/grupo>}, ...}
                           (si falta "url", AniMusic busca el vídeo por su cuenta con filtro estricto de versiones TV)
@@ -17,7 +18,7 @@ Requisitos: pip install httpx cloudscraper
 Uso (desde la carpeta backend, con el entorno donde instalaste las dependencias):
     python rellenar_temas.py --simular      # solo muestra lo que haría
     python rellenar_temas.py                # rellena de verdad
-Opciones: --pausa 0.4 (segundos entre consultas) · --minimo 0.6 (parecido mínimo del nombre) · --db RUTA
+Opciones: --pausa 0.7 (segundos entre consultas) · --minimo 0.6 (parecido mínimo del nombre) · --db RUTA
 """
 import argparse
 import asyncio
@@ -64,7 +65,7 @@ def construir(temas: dict):
 
 
 async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print) -> dict:
-    resumen = {"revisadas": 0, "rellenadas": 0, "sin_coincidencia": [], "sin_temas": [], "dudosas": [], "animethemes": 0, "anisongdb": 0}
+    resumen = {"revisadas": 0, "rellenadas": 0, "sin_coincidencia": [], "sin_temas": [], "dudosas": [], "sin_emitir": [], "animethemes": 0, "anisongdb": 0}
     pendientes = temporadas_pendientes(conn)
     salida(f"{len(pendientes)} temporada(s) de anime sin openings ni endings.")
     for i, f in enumerate(pendientes, 1):
@@ -72,7 +73,7 @@ async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print) -> di
         resumen["revisadas"] += 1
         if not nombre:
             continue
-        try:  # AniList (título oficial de la temporada) → AnisongDB (cloudscraper) → AnimeThemes; sin Jikan
+        try:  # T-X/Parte X → id de MyAnimeList (AniList/Jikan) → AnisongDB → AnimeThemes por id y por texto; sin temas de Jikan
             t = await ms.temas_anime(cliente, nombre, jikan=False)
         except Exception as e:  # una consulta fallida no detiene el resto
             salida(f"[{i}/{len(pendientes)}] {nombre}: error ({type(e).__name__}: {e})")
@@ -81,6 +82,10 @@ async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print) -> di
         if not t:
             salida(f"[{i}/{len(pendientes)}] {nombre}: no está en AnisongDB ni en AnimeThemes")
             resumen["sin_coincidencia"].append(nombre)
+            continue
+        if t.get("fuente") == "sin_emitir":
+            salida(f"[{i}/{len(pendientes)}] {nombre}: {ms.SIN_EMITIR}")
+            resumen["sin_emitir"].append(nombre)
             continue
         if t["parecido"] < minimo:
             salida(f"[{i}/{len(pendientes)}] {nombre}: ¿«{t['anime']}»? parecido {t['parecido']:.2f}, se omite")
@@ -130,6 +135,7 @@ async def _principal(args):
     print("\n— Resumen —" + (" (simulación: no se ha guardado nada)" if args.simular else ""))
     print(f"Revisadas: {r['revisadas']} · Rellenadas: {r['rellenadas']} (AnisongDB: {r['anisongdb']} · AnimeThemes: {r['animethemes']})")
     for titulo, clave in (("No encontradas en ninguna fuente", "sin_coincidencia"), ("Sin temas", "sin_temas"),
+                          (ms.SIN_EMITIR, "sin_emitir"),
                           ("Coincidencia dudosa (omitidas; rellénalas a mano)", "dudosas")):
         if r[clave]:
             print(f"{titulo} ({len(r[clave])}): " + "; ".join(r[clave]))
@@ -138,7 +144,7 @@ async def _principal(args):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Rellena openings y endings vacíos desde AnisongDB.")
     ap.add_argument("--simular", action="store_true", help="no guarda nada, solo muestra lo que haría")
-    ap.add_argument("--pausa", type=float, default=0.4, help="segundos entre consultas (por defecto 0.4)")
+    ap.add_argument("--pausa", type=float, default=0.7, help="segundos entre consultas (por defecto 0.7; AnimeThemes, Jikan y AniList además tienen tope por minuto)")
     ap.add_argument("--minimo", type=float, default=0.6, help="parecido mínimo del nombre, de 0 a 1 (por defecto 0.6)")
     ap.add_argument("--db", help="ruta de animag.db (por defecto la del backend)")
     asyncio.run(_principal(ap.parse_args()))

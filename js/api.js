@@ -37,6 +37,11 @@
     PLATAFORMAS: ['Anime id', 'Netflix', 'Prime Video', 'AnimeFLV', 'AnimeFlash', 'AnimeFenix', 'AnimeMew', 'JKAnime', 'MonosChinos'],
   });
 
+  // La lista de obras se pide muchas veces (cada página, cada autocompletado): peticiones iguales a la vez comparten una sola
+  // y el resultado vale 20 s. Cualquier guardado la invalida.
+  const cacheObras = new Map();
+  const VIGENCIA_OBRAS = 20000;
+
   async function req(url, opciones = {}) {
     const res = await fetch(url, {
       headers: { 'Content-Type': 'application/json', ...(opciones.headers || {}) },
@@ -51,13 +56,22 @@
       throw new Error(msg);
     }
     // cualquier cambio en obras/temporadas avisa a quien guarde copias (la lista de temas de AniMusic)
-    if (opciones.method && opciones.method !== 'GET' && !url.includes('/musica/')) window.dispatchEvent(new Event('animag:datos'));
+    if (opciones.method && opciones.method !== 'GET' && !url.includes('/musica/')) {
+      cacheObras.clear();
+      window.dispatchEvent(new Event('animag:datos'));
+    }
     return res.json();
   }
 
   async function obtenerObras({ tipo_obra } = {}) {
     const q = tipo_obra ? `?tipo_obra=${encodeURIComponent(tipo_obra)}` : '';
-    return req(`/api/obras${q}`);
+    let c = cacheObras.get(q);
+    if (!c || Date.now() - c.t > VIGENCIA_OBRAS) {
+      c = { t: Date.now(), p: req(`/api/obras${q}`) };
+      cacheObras.set(q, c);
+      c.p.catch(() => { if (cacheObras.get(q) === c) cacheObras.delete(q); });
+    }
+    return (await c.p).slice(); // copia del array: quien la ordene no descoloca a los demás
   }
 
   async function obtenerObra(id) {
@@ -130,8 +144,8 @@
     const todas = (await obtenerObras()).flatMap((o) => (o.temporadas || []).map((t) => ({
       obra_id: o.id, temporada_id: t.id, tipo_obra: o.tipo_obra, progreso: t.progreso,
       titulo: t.nombre || o.nombre, portada: t.portada,
-      // última vez que se creó o guardó la entrada (el servidor lo anota en cada guardado)
-      fecha: String(t.actualizado_en || t.completado_en || t.creado_en || o.creado_en || ''),
+      // cuándo pasó a «Completado» (el servidor lo conserva al editar otros datos); si no consta, la última vez que se guardó
+      fecha: String(t.completado_en || t.actualizado_en || t.creado_en || o.creado_en || ''),
       futura: (comienzoTemporada(t.temporada_emision) ?? 0) > Date.now(),
     })));
     const bloque = (tipo, progreso) => todas.filter((x) => x.tipo_obra === tipo && x.progreso === progreso);
@@ -190,6 +204,22 @@
   const streamYoutube = (id) => req(`/api/musica/stream?${new URLSearchParams({ id })}`);
   // estado: ok | otro_anime | desconocido
   const validarTema = ({ anime, tema, tipo }) => req(`/api/musica/validar?${new URLSearchParams({ anime, tema, tipo })}`);
+  // openings y endings oficiales listos para guardar en una temporada: { openings, endings, temas_extra }
+  // (el mismo servicio y formato que al autocompletar un formulario: título, artista y vídeo; todos con enlace verificado)
+  async function temasOficiales(...nombres) {
+    for (const nombre of [...new Set(nombres.filter(Boolean))]) {
+      let r;
+      try { r = await sugerirTemas(nombre); } catch { continue; }
+      const temas_extra = {};
+      const lista = (arr, tipo) => (arr || []).map((s) => {
+        temas_extra[`${tipo}~${s.titulo}`] = { ...(s.url && { url: s.url }), ...(s.artista && { artista: s.artista }), verificado: true };
+        return s.titulo;
+      });
+      const openings = lista(r.openings, 'OP'), endings = lista(r.endings, 'ED');
+      if (openings.length || endings.length) return { openings, endings, temas_extra };
+    }
+    return null;
+  }
   const obtenerFavoritosMusica = () => req('/api/musica/favoritos');
   const marcarFavoritoMusica = ({ temporada_id, tipo, titulo }, favorito = true) =>
     req('/api/musica/favoritos', { method: 'POST', body: JSON.stringify({ temporada_id, tipo, titulo, favorito }) });
@@ -244,7 +274,33 @@
   // la URL va partida para que no se recorte al copiar y pegar
   const ANILIST = 'https://' + 'graphql.anilist.co';
   const ESTACION_ANILIST = { WINTER: 'Invierno', SPRING: 'Primavera', SUMMER: 'Verano', FALL: 'Otoño' };
-  const cacheAniList = new Map();
+  // Respuestas de AniList: en memoria y en localStorage (6 h), para no repetir peticiones al recargar o cambiar de página
+  const cacheAniList = (() => {
+    const CLAVE = 'animag.anilist', VIGENCIA = 6 * 3600 * 1000, MAX = 200;
+    let datos = null, guardando = 0;
+    const cargar = () => {
+      if (datos) return datos;
+      try { datos = JSON.parse(localStorage.getItem(CLAVE) || '{}'); } catch { datos = {}; }
+      return datos;
+    };
+    const vivo = (e) => e && Date.now() - e.t < VIGENCIA;
+    return {
+      has: (k) => vivo(cargar()[k]),
+      get: (k) => cargar()[k].v,
+      set(k, v) {
+        cargar()[k] = { t: Date.now(), v };
+        clearTimeout(guardando);
+        guardando = setTimeout(() => {
+          try {
+            const vivas = Object.entries(datos).filter(([, e]) => vivo(e)).sort((a, b) => b[1].t - a[1].t).slice(0, MAX);
+            datos = Object.fromEntries(vivas);
+            localStorage.setItem(CLAVE, JSON.stringify(datos));
+          } catch { /* sin espacio: la caché en memoria sigue valiendo */ }
+        }, 400);
+      },
+    };
+  })();
+  const enVuelo = new Map(); // peticiones idénticas a AniList a la vez: una sola
 
   const consultaAniList = (cuantas, orden) => `
     query ($search: String, $type: MediaType) {
@@ -322,10 +378,16 @@
     return texto.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 
-  async function pedirAniList(texto, tipoObra, query, preferido, signal) {
+  function pedirAniList(texto, tipoObra, query, preferido, signal) {
     const type = tipoObra === 'manga' ? 'MANGA' : 'ANIME';
     const clave = JSON.stringify([query, type, texto.toLowerCase()]);
-    if (cacheAniList.has(clave)) return cacheAniList.get(clave);
+    if (cacheAniList.has(clave)) return Promise.resolve(cacheAniList.get(clave));
+    if (signal) return pedirAniListRed(texto, type, clave, query, preferido, signal); // cancelable: no se comparte
+    if (!enVuelo.has(clave)) enVuelo.set(clave, pedirAniListRed(texto, type, clave, query, preferido).finally(() => enVuelo.delete(clave)));
+    return enVuelo.get(clave);
+  }
+
+  async function pedirAniListRed(texto, type, clave, query, preferido, signal) {
 
     // se corta a los 8 s, o antes si quien llama cancela
     const control = new AbortController();
@@ -562,6 +624,7 @@
     importarDatos,
     buscarMusica,
     sugerirTemas,
+    temasOficiales,
     sugerirVideos,
     streamYoutube,
     validarTema,

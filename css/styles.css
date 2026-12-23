@@ -284,6 +284,8 @@ button.mas-estados:hover, button.mas-estados:focus-visible { color: var(--texto)
 .am-select:hover, .am-select:focus-visible { border-color: var(--acento-2); outline: none; }
 .am-select option { background: #1b1d23; color: var(--texto); }
 .am-barra .am-select { flex: none; }
+.tramo-fin { grid-column: 1 / -1; height: 1px; list-style: none; padding: 0; margin: 0; }
+.tarjeta-ia-info .motivo { display: block; margin-top: 6px; font-size: 13px; font-style: normal; color: var(--texto); border-left: 2px solid var(--acento); padding-left: 8px; }
 .am-rejilla { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 22px 16px; }
 .am-vacio { grid-column: 1 / -1; }
 .am-card { min-width: 0; }

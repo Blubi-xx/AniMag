@@ -13,6 +13,7 @@ import httpx
 import feedparser
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -32,6 +33,39 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# JSON, JS y CSS viajan comprimidos (la lista completa de obras pasa de cientos de KB a unas decenas)
+class GZipSelectivo:
+    """GZip solo para texto (API, JS, CSS, HTML): las imágenes ya vienen comprimidas y no ganan nada."""
+
+    def __init__(self, app):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=800)
+
+    async def __call__(self, scope, receive, send):
+        ruta = scope.get("path", "") if scope["type"] == "http" else ""
+        if ruta.startswith("/api/") or ruta == "/" or ruta.endswith((".js", ".css", ".html", ".json")):
+            await self.gzip(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+
+app.add_middleware(GZipSelectivo)
+
+
+@app.middleware("http")
+async def cabeceras_cache(request: Request, call_next):
+    resp = await call_next(request)
+    ruta = request.url.path
+    if request.method == "GET" and resp.status_code == 200 and "cache-control" not in resp.headers:
+        if ruta.startswith("/uploads/"):      # portadas con nombre único: el navegador no las vuelve a pedir
+            resp.headers["Cache-Control"] = "public, max-age=2592000, immutable"
+        elif ruta.startswith("/Images/"):
+            resp.headers["Cache-Control"] = "public, max-age=86400"
+        elif ruta.endswith((".js", ".css", ".html")) or ruta == "/":
+            resp.headers["Cache-Control"] = "no-cache"  # se revalida con ETag: 304 sin cuerpo si no cambió
+    return resp
 
 
 @app.on_event("startup")
@@ -147,14 +181,40 @@ def api_mover_temporada(temporada_id: str, body: MoverIn):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+PORTADA_MAX_LADO = 720  # las portadas se ven como mucho a ~300 px: no hace falta guardar una imagen de 2000 px
+
+
+def _optimizar_portada(datos: bytes, ext: str):
+    """Reduce la portada a 720 px de lado mayor y la guarda en WebP (suele pesar 3-5 veces menos). Sin Pillow o si falla,
+    se guarda tal cual. Los GIF no se tocan."""
+    if ext == ".gif":
+        return datos, ext
+    try:
+        from io import BytesIO
+        from PIL import Image
+        img = Image.open(BytesIO(datos))
+        if getattr(img, "n_frames", 1) > 1:  # WebP/PNG animados
+            return datos, ext
+        img.thumbnail((PORTADA_MAX_LADO, PORTADA_MAX_LADO))
+        salida = BytesIO()
+        img.convert("RGBA" if img.mode in ("RGBA", "LA", "P") else "RGB").save(salida, "WEBP", quality=82, method=4)
+        optimizada = salida.getvalue()
+        if len(optimizada) < len(datos):
+            return optimizada, ".webp"
+    except Exception as e:  # noqa: BLE001
+        print(f"[Portadas aviso] sin optimizar: {type(e).__name__}: {e}")
+    return datos, ext
+
+
 @app.post("/api/portadas")
 async def api_subir_portada(archivo: UploadFile = File(...)):
     ext = Path(archivo.filename or "portada.jpg").suffix.lower() or ".jpg"
     if ext not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
         raise HTTPException(status_code=400, detail="Formato de imagen no válido.")
+    datos, ext = await asyncio.to_thread(_optimizar_portada, await archivo.read(), ext)
     nombre_archivo = f"{uuid.uuid4().hex[:12]}{ext}"
     destino = UPLOADS_DIR / nombre_archivo
-    destino.write_bytes(await archivo.read())
+    destino.write_bytes(datos)
     return {"url": f"/uploads/{nombre_archivo}"}
 
 
@@ -393,6 +453,7 @@ async def api_consultar_ia(consulta: ConsultaIAIn):
                 "titulo": t.get("nombre", ""),
                 "tipo_obra": t.get("tipo_obra", "anime"),
                 "detalle": " · ".join(filter(None, [t.get("genero"), t.get("motivo")])),
+                "motivo": t.get("motivo", ""),
                 "portada": t.get("portada", ""),
                 "obra_id": t.get("obra_id"),
                 "genero": t.get("genero", ""),

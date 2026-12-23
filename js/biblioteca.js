@@ -67,7 +67,7 @@
     if (estado.orden !== 'cronologico') lista.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es') * (estado.orden === 'za' ? -1 : 1));
 
     $('#contador').textContent = `${lista.length} de ${delTipo.length} ${estado.tipo === 'anime' ? 'animes' : 'mangas'}`;
-    $('#obras').innerHTML = lista.length ? lista.map((o) => `
+    UI.tramos($('#obras'), lista.length ? lista.map((o) => `
       <li>
         <a class="fila" href="temporadas.html?obra=${encodeURIComponent(o.id)}">
           <span class="num">${numeros.get(o.id)}</span>
@@ -76,7 +76,7 @@
           ${estadosHtml(o)}
         </a>
         ${estado.eliminando ? `<button class="quitar" data-id="${esc(o.id)}" aria-label="Eliminar ${esc(o.nombre)}">✖</button>` : ''}
-      </li>`).join('') : '<li><span class="vacio">No hay obras que coincidan.</span></li>';
+      </li>`) : ['<li><span class="vacio">No hay obras que coincidan.</span></li>'], 60);
   }
 
   async function recargar() { obras = await API.obtenerObras(); pintarAnios(); pintar(); }

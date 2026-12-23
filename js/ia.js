@@ -54,7 +54,8 @@
         ${portada(t.portada, t.titulo)}
         <div class="tarjeta-ia-info">
           <strong>${esc(t.titulo)}</strong>
-          <span>${esc(t.tipo_obra === 'manga' ? 'Manga' : 'Anime')} · ${esc(t.detalle)}</span>
+          <span>${esc([t.tipo_obra === 'manga' ? 'Manga' : 'Anime', API.traducirGeneros(t.genero)].filter(Boolean).join(' · ') || t.detalle)}</span>
+          ${t.motivo ? `<em class="motivo">${esc(t.motivo)}</em>` : ''}
           ${t.es_nuevo ? `<button type="button" class="btn ghost btn-add-ia" data-idx="${idx}">+ Añadir a Pendientes</button>` : ''}
         </div>
       </div>`).join('');
@@ -64,11 +65,15 @@
         const item = tarjetas[Number(btn.dataset.idx)];
         if (!item) return;
         btn.disabled = true;
-        btn.textContent = 'Buscando ficha…';
+        btn.textContent = 'Buscando ficha y temas…';
         try {
           const tipo = item.tipo_obra === 'manga' ? 'manga' : 'anime';
-          // la misma ficha que al autocompletar un formulario; null si AniList falla
-          const ficha = await API.fichaCompleta(item.titulo, tipo);
+          // la misma ficha que al autocompletar un formulario (null si AniList falla) y, a la vez, los openings y endings
+          // oficiales con el mismo servicio de música que usa el formulario (solo anime)
+          const [ficha, temas] = await Promise.all([
+            API.fichaCompleta(item.titulo, tipo),
+            tipo === 'anime' ? API.temasOficiales(item.titulo) : null,
+          ]);
           const obra = await API.guardarObra({
             nombre: item.titulo,
             tipo_obra: tipo,
@@ -81,14 +86,17 @@
             sinopsis: item.sinopsis || '',
             portada: item.portada || '',
             ...ficha?.datos, // solo trae campos con valor
+            ...(temas || {}), // openings, endings y temas_extra (url, artista, verificado)
             // guarda el día de AniList sin colocarlo todavía en el calendario
             ...(ficha?.datos.dia_emision ? { temporada: API.SIN_PLANIFICAR } : {}),
             progreso: 'Pendiente',
           });
           btn.textContent = '✓ Añadido';
-          aviso(!ficha ? `«${item.titulo}» añadido, pero AniList no dio su ficha.`
+          const nTemas = temas ? temas.openings.length + temas.endings.length : 0;
+          const notaTemas = tipo !== 'anime' ? '' : nTemas ? ` Con ${nTemas} openings y endings.` : ' No encontré sus openings y endings.';
+          aviso((!ficha ? `«${item.titulo}» añadido, pero AniList no dio su ficha.`
             : ficha.parcial ? `«${item.titulo}» añadido con la ficha incompleta: revísala.`
-            : `«${item.titulo}» añadido a Pendientes.`, !ficha);
+            : `«${item.titulo}» añadido a Pendientes.`) + notaTemas, !ficha);
         } catch (err) {
           btn.disabled = false;
           btn.textContent = '+ Añadir a Pendientes';

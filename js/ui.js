@@ -19,7 +19,31 @@
     return `<div class="${clase} cover-vacia" style="--tono:${tono}" aria-hidden="true"><span>${inicial}</span></div>`;
   }
 
-  const estrellas = (n) => `<span class="stars" role="img" aria-label="${Number(n) || 0} de 5 estrellas"><span style="width:${Math.max(0, Math.min(5, Number(n) || 0)) * 20}%"></span></span>`;
+  // Lista larga por tramos: se pintan los primeros al momento y el resto según se hace scroll (menos DOM y arranque más rápido)
+  function tramos(cont, htmls, tamano = 48) {
+    cont._observador?.disconnect();
+    cont._observador = null;
+    let pintadas = Math.min(tamano, htmls.length);
+    cont.innerHTML = htmls.slice(0, pintadas).join('');
+    if (pintadas >= htmls.length) return;
+    if (!('IntersectionObserver' in window)) { cont.insertAdjacentHTML('beforeend', htmls.slice(pintadas).join('')); return; }
+    const fin = document.createElement(/^(UL|OL)$/.test(cont.tagName) ? 'li' : 'div');
+    fin.className = 'tramo-fin';
+    fin.setAttribute('aria-hidden', 'true');
+    cont.appendChild(fin);
+    const obs = new IntersectionObserver((es) => {
+      if (!es.some((e) => e.isIntersecting)) return;
+      const hasta = Math.min(pintadas + tamano, htmls.length);
+      fin.insertAdjacentHTML('beforebegin', htmls.slice(pintadas, hasta).join(''));
+      pintadas = hasta;
+      if (pintadas >= htmls.length) { obs.disconnect(); fin.remove(); cont._observador = null; return; }
+      obs.unobserve(fin); obs.observe(fin); // si el final sigue a la vista, se vuelve a evaluar
+    }, { rootMargin: '700px 0px' });
+    obs.observe(fin);
+    cont._observador = obs;
+  }
+
+  const estrellas = (n) => `<span class="stars" role="img role="img" aria-label="${Number(n) || 0} de 5 estrellas"><span style="width:${Math.max(0, Math.min(5, Number(n) || 0)) * 20}%"></span></span>`;
 
   const miniatura = (obra) => obra.temporadas.find((t) => t.portada)?.portada || '';
 
@@ -833,5 +857,5 @@
     return { ir };
   })();
 
-  window.UI = { musica: Musica, $, esc, etiquetaProgreso, insignia, portada, estrellas, miniatura, temporadaActual, indiceTemporada, temporadaDesdeIndice, diaDeHoy, aviso, dialogo, confirmar };
+  window.UI = { musica: Musica, $, esc, etiquetaProgreso, insignia, portada, tramos, estrellas, miniatura, temporadaActual, indiceTemporada, temporadaDesdeIndice, diaDeHoy, aviso, dialogo, confirmar };
 })();
