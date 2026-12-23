@@ -551,8 +551,10 @@ def _nombres_anisong(c: dict) -> list:
 
 # ---- temporadas: nombres normalizados, AniList y guardia contra la Temporada 1
 ANILIST = "https://graphql.anilist.co"
-_ANILIST_Q = ("query($s:String,$f:[MediaFormat]){Page(perPage:15){media(search:$s,type:ANIME,format_in:$f,sort:SEARCH_MATCH){"
+_ANILIST_Q = ("query($s:String){Page(perPage:15){media(search:$s,type:ANIME,sort:SEARCH_MATCH){"
               "id idMal status format popularity seasonYear startDate{year month day} title{romaji english native} synonyms}}}")
+_ANILIST_Q_MIN = ("query($s:String){Page(perPage:15){media(search:$s,type:ANIME,sort:SEARCH_MATCH){"
+                  "id idMal status format startDate{year month day} title{romaji english native} synonyms}}}")
 _ROMANOS = {"ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8}
 _RE_T = re.compile(r"\b(?:T|S)[-\s]?(\d{1,2})\b", re.I)
 _RE_SEASON = re.compile(r"\b(?:season|temporada|saison)\s*(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th)\s+season\b", re.I)
@@ -709,42 +711,51 @@ _ANILIST_CAIDO_HASTA = 0.0
 
 
 async def _anilist(client, texto: str, pedido: str = "") -> list:
-    """Búsqueda en AniList. Si el título pedido no habla de cortos / OVA / especiales / ONA se filtra por format_in [TV, MOVIE]
-    (los cortos «Break Time» llenan la lista y desplazan a la serie); si así no sale nada, segunda pasada sin filtro."""
-    formatos = None if _RE_FORMATO_ESPECIAL.search(pedido or "") else ["TV", "MOVIE"]
-    medios = await _anilist_una(client, texto, formatos)
-    if not medios and formatos:
-        medios = await _anilist_una(client, texto, None)
+    """Búsqueda en AniList. Si el título pedido no habla de cortos / OVA / especiales / ONA se descartan en Python los medios que no
+    sean TV o película (los cortos «Break Time» llenan la lista y desplazan a la serie); si no queda ninguno, se devuelve todo."""
+    medios = await _anilist_una(client, texto)
+    if not _RE_FORMATO_ESPECIAL.search(pedido or ""):
+        utiles = [m for m in medios if m.get("format") in (None, "TV", "MOVIE")]
+        if utiles:
+            return utiles
     return medios
 
 
-async def _anilist_una(client, texto: str, formatos=None) -> list:
+async def _anilist_una(client, texto: str) -> list:
     global _ANILIST_CAIDO_HASTA
     if time.time() < _ANILIST_CAIDO_HASTA:
         return []
-    for intento in range(2):
+    consulta = _ANILIST_Q
+    for intento in range(3):
         await _pausa("anilist", 0.8)
         try:
-            r = await client.post(ANILIST, json={"query": _ANILIST_Q, "variables": {"s": texto, "f": formatos}})
+            r = await client.post(ANILIST, json={"query": consulta, "variables": {"s": texto}})
         except Exception as e:
             print(f"[Música aviso] AniList: {type(e).__name__}: {str(e)[:100]}")
-            _ANILIST_CAIDO_HASTA = time.time() + 60
+            _ANILIST_CAIDO_HASTA = time.time() + (600 if MODO_MASIVO else 60)
             return []
-        if r.status_code == 429 and intento == 0:
+        if r.status_code == 429 and intento < 2:
             try:
                 espera = min(float(r.headers.get("Retry-After", 2.0)), 10.0)
             except (TypeError, ValueError, AttributeError):
                 espera = 2.0
             await asyncio.sleep(espera)
             continue
+        if r.status_code >= 500 and intento < 2:  # error interno de AniList: reintento y, después, consulta mínima
+            _avisar_http("AniList", r, ANILIST, {})
+            await asyncio.sleep(2.0)
+            consulta = _ANILIST_Q_MIN
+            continue
         if r.status_code != 200:
             _avisar_http("AniList", r, ANILIST, {})
             return []
         try:
-            _dbg(f"AniList «{texto}» → {len((((r.json() or {}).get('data') or {}).get('Page') or {}).get('media') or [])} resultados")
-            return (((r.json() or {}).get("data") or {}).get("Page") or {}).get("media") or []
+            datos = r.json() or {}
         except ValueError:
             return []
+        medios = ((datos.get("data") or {}).get("Page") or {}).get("media") or []
+        _dbg(f"AniList «{texto}» → {len(medios)} resultados")
+        return medios
     return []
 
 
@@ -1713,27 +1724,34 @@ def temas_de_jikan(datos: dict) -> dict:
     return salida
 
 
+def _timeout_jikan():
+    """Timeout de Jikan: 4 s para conectar (si no conecta a la primera, el servidor no llega a Jikan) y 10 s para leer."""
+    try:
+        import httpx
+        return httpx.Timeout(10.0, connect=4.0)
+    except ImportError:
+        return None
+
+
 async def _get_jikan(client, ruta: str, params=None):
-    """GET a Jikan respetando su límite (3 consultas/s y 60/min: ver _pausa), con un reintento si responde 429 y otro si no conecta.
-    None si no hay respuesta válida (nunca lanza)."""
+    """GET a Jikan respetando su límite (3 consultas/s y 60/min: ver _pausa) y un reintento solo si responde 429.
+    Un único intento de conexión: si falla (ConnectTimeout, DNS…) Jikan se da por inaccesible el resto de la ejecución
+    (en el script masivo) o 60 s (en la web). None si no hay respuesta válida (nunca lanza)."""
     global _JIKAN_CAIDO_HASTA
     if time.time() < _JIKAN_CAIDO_HASTA:
         return None
+    extra = {"timeout": _timeout_jikan()} if _timeout_jikan() is not None else {}
     r = None
-    for intento in range(3):
+    for intento in range(2):
         await _pausa("jikan", 0.45)
         try:
-            r = await client.get(f"{JIKAN}{ruta}", params=params)
+            r = await client.get(f"{JIKAN}{ruta}", params=params, **extra)
         except Exception as e:  # ConnectTimeout, DNS, IPv6 colgado…
-            print(f"[Música aviso] Jikan {ruta}: {type(e).__name__} {str(e)[:80]}")
-            r = None
-            if intento < 2:
-                await asyncio.sleep(2.0)
-                continue
-            if not MODO_MASIVO:
-                _JIKAN_CAIDO_HASTA = time.time() + 60
+            _JIKAN_CAIDO_HASTA = time.time() + (86400.0 if MODO_MASIVO else 60.0)
+            print(f"[Música aviso] Jikan inaccesible ({type(e).__name__}): se omite " +
+                  ("durante el resto de la ejecución." if MODO_MASIVO else "durante 60 s."))
             return None
-        if r.status_code == 429 and intento < 2:
+        if r.status_code == 429 and intento == 0:
             try:
                 espera = min(float(r.headers.get("Retry-After", 1.5)), 8.0)
             except (TypeError, ValueError, AttributeError):
