@@ -5,8 +5,9 @@ Recorre animag.db, busca las temporadas de obras de tipo «anime» que tienen op
 oficiales a la API abierta de AnisongDB (POST, a través de cloudscraper para pasar el reto de Cloudflare): título, artista
 y el vídeo TV limpio .webm (HQ o, si no hay, MQ). Si el nombre pide una temporada («T-2», «Season 2», «II»…) primero se
 consulta AniList para obtener el título oficial y nunca se acepta la Temporada 1. Si AnisongDB no responde o no tiene el anime,
-se usa AnimeThemes: primero por el id de MyAnimeList resuelto en AniList/Jikan y, si no, por título limpio. Los animes aún sin emitir
-se marcan «Sin emitir / Sin temas aún» y no se tocan (Jikan no se usa para los temas aquí). Guarda en SQLite:
+se usa AnimeThemes: primero por el id de MyAnimeList resuelto en AniList/Jikan y, si no, por título limpio. Si Cloudflare bloquea AnimeThemes (503 con reto
+de JavaScript) se usan AnisongDB y Jikan /anime/{mal_id}/themes (título y artista, sin vídeo; --sin-jikan lo desactiva). Los animes
+aún sin emitir se marcan «Sin emitir / Sin temas aún» y no se tocan. Para pasar el bloqueo de Cloudflare: pip install curl_cffi Guarda en SQLite:
   · openings / endings  → lista JSON de títulos (el mismo formato que usa la web)
   · temas_extra         → {"OP~título": {"url": <.webm TV limpio de AnisongDB>, "artista": <cantante/grupo>}, ...}
                           (si falta "url", AniMusic busca el vídeo por su cuenta con filtro estricto de versiones TV)
@@ -14,7 +15,7 @@ se marcan «Sin emitir / Sin temas aún» y no se tocan (Jikan no se usa para lo
 No toca nada más (ni siquiera «actualizado_en», para que no cambie el orden de tus vitrinas) y nunca sobrescribe
 una temporada que ya tenga algún opening o ending. Antes de escribir hace una copia de animag.db.
 
-Requisitos: pip install httpx cloudscraper
+Requisitos: pip install httpx cloudscraper curl_cffi   (curl_cffi es opcional, pero Cloudflare suele aceptarlo donde rechaza a Python)
 Uso (desde la carpeta backend, con el entorno donde instalaste las dependencias):
     python rellenar_temas.py --simular      # solo muestra lo que haría
     python rellenar_temas.py                # rellena de verdad
@@ -65,8 +66,8 @@ def construir(temas: dict):
     return openings, endings, db._limpiar_temas_extra(extra, openings, endings)
 
 
-async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print) -> dict:
-    resumen = {"revisadas": 0, "rellenadas": 0, "sin_coincidencia": [], "sin_temas": [], "dudosas": [], "sin_emitir": [], "animethemes": 0, "anisongdb": 0}
+async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print, jikan=True) -> dict:
+    resumen = {"revisadas": 0, "rellenadas": 0, "sin_coincidencia": [], "sin_temas": [], "dudosas": [], "sin_emitir": [], "animethemes": 0, "anisongdb": 0, "jikan": 0}
     pendientes = temporadas_pendientes(conn)
     salida(f"{len(pendientes)} temporada(s) de anime sin openings ni endings.")
     for i, f in enumerate(pendientes, 1):
@@ -75,7 +76,7 @@ async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print) -> di
         if not nombre:
             continue
         try:  # T-X/Parte X → id de MyAnimeList (AniList/Jikan) → AnisongDB → AnimeThemes por id y por texto; sin temas de Jikan
-            t = await ms.temas_anime(cliente, nombre, jikan=False)
+            t = await ms.temas_anime(cliente, nombre, jikan=jikan)
         except Exception as e:  # una consulta fallida no detiene el resto
             salida(f"[{i}/{len(pendientes)}] {nombre}: error ({type(e).__name__}: {e})")
             resumen["sin_coincidencia"].append(nombre)
@@ -101,6 +102,8 @@ async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print) -> di
             resumen["animethemes"] += 1
         elif t["fuente"] == "anisongdb":
             resumen["anisongdb"] += 1
+        elif t["fuente"] == "jikan":
+            resumen["jikan"] += 1
         con_url = sum(1 for v in extra.values() if v.get("url"))
         salida(f"[{i}/{len(pendientes)}] {nombre} ← «{t['anime']}» [{t['fuente']}]: {len(openings)} OP, {len(endings)} ED, {con_url} con vídeo directo")
         if not simular:
@@ -131,7 +134,7 @@ async def _principal(args):
             await ms.sondear_animethemes(http)
             for nombre in args.diagnostico:
                 print(f"\n— Resolución de «{nombre}» —")
-                t = await ms.temas_anime(http, nombre, jikan=False)
+                t = await ms.temas_anime(http, nombre, jikan=not args.sin_jikan)
                 print("RESULTADO:", json.dumps(t, ensure_ascii=False)[:600] if t else "ninguno")
         return
     if not args.simular:
@@ -141,11 +144,11 @@ async def _principal(args):
     conn = db.get_connection()
     try:
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True, headers=ms.UA) as http:
-            r = await rellenar(conn, http, args.simular, args.minimo)
+            r = await rellenar(conn, http, args.simular, args.minimo, jikan=not args.sin_jikan)
     finally:
         conn.close()
     print("\n— Resumen —" + (" (simulación: no se ha guardado nada)" if args.simular else ""))
-    print(f"Revisadas: {r['revisadas']} · Rellenadas: {r['rellenadas']} (AnisongDB: {r['anisongdb']} · AnimeThemes: {r['animethemes']})")
+    print(f"Revisadas: {r['revisadas']} · Rellenadas: {r['rellenadas']} (AnisongDB: {r['anisongdb']} · AnimeThemes: {r['animethemes']} · Jikan: {r['jikan']})")
     for titulo, clave in (("No encontradas en ninguna fuente", "sin_coincidencia"), ("Sin temas", "sin_temas"),
                           (ms.SIN_EMITIR, "sin_emitir"),
                           ("Coincidencia dudosa (omitidas; rellénalas a mano)", "dudosas")):
@@ -161,5 +164,6 @@ if __name__ == "__main__":
     ap.add_argument("--diagnostico", nargs="+", metavar="TÍTULO",
                     help="no toca la base de datos: sondea AnimeThemes e imprime cada paso de la resolución de esos títulos, "
                          "p. ej. --diagnostico \"Sousou no Frieren T-2\" \"Re:Zero T-2 Parte 2\"")
+    ap.add_argument("--sin-jikan", action="store_true", help="no usar los temas de Jikan/MyAnimeList (traen título y artista pero no vídeo)")
     ap.add_argument("--db", help="ruta de animag.db (por defecto la del backend)")
     asyncio.run(_principal(ap.parse_args()))

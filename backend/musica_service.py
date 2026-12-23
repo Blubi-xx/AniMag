@@ -128,6 +128,24 @@ async def _pausa(host: str, minimo: float = 0.0):
     _ULTIMA[host] = time.monotonic()
 
 
+UA_NAVEGADOR = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36")
+HEADERS_AT = {
+    "User-Agent": UA_NAVEGADOR,
+    "Accept": "application/vnd.api+json, application/json;q=0.9, */*;q=0.8",
+    "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+    "Referer": "https://animethemes.moe/",
+    "Origin": "https://animethemes.moe",
+}
+_AVISADOS_TRANSPORTE: set = set()
+
+
+def _get_curl_cffi(url: str, params: dict):
+    """Bloqueante: GET con curl_cffi, que imita la huella TLS de Chrome (Cloudflare rechaza la de Python/httpx)."""
+    from curl_cffi import requests as cr  # pip install curl_cffi
+    return cr.get(url, params=params, headers=HEADERS_AT, impersonate="chrome", timeout=20)
+
+
 def _get_cloudscraper(url: str, params: dict):
     """Bloqueante: GET con cloudscraper, que resuelve el reto de Cloudflare que rechaza a httpx con 503."""
     global _SCRAPER
@@ -135,23 +153,44 @@ def _get_cloudscraper(url: str, params: dict):
         if _SCRAPER is None:
             import cloudscraper
             _SCRAPER = cloudscraper.create_scraper()
-        return _SCRAPER.get(url, params=params, timeout=20)
+        return _SCRAPER.get(url, params=params, timeout=20,
+                            headers={k: v for k, v in HEADERS_AT.items() if k != "User-Agent"})
+
+
+def _es_reto_cloudflare(r) -> bool:
+    """503/403 con la página de comprobación de Cloudflare (HTML con script), no un error de la API."""
+    if getattr(r, "status_code", 0) not in (403, 503):
+        return False
+    cuerpo = str(getattr(r, "text", "") or "")[:3000].lower()
+    return bool(re.search(r"<script|just a moment|cf-chl|cf_chl|challenge|cloudflare|attention required", cuerpo))
 
 
 async def _peticion_at(client, url: str, params: dict):
-    """GET a api.animethemes.moe con cloudscraper (en un hilo). Sin cloudscraper instalado, usa el cliente normal."""
-    global _AVISADO_CLOUDSCRAPER
+    """GET a api.animethemes.moe. Prueba curl_cffi (si está instalado), después cloudscraper y por último httpx con cabeceras
+    de navegador; pasa al siguiente transporte solo si el anterior recibe el reto de Cloudflare o falla."""
     await _pausa("animethemes")
-    try:
-        return await asyncio.to_thread(_get_cloudscraper, url, params)
-    except ImportError:
-        if not _AVISADO_CLOUDSCRAPER:
-            _AVISADO_CLOUDSCRAPER = True
-            print("[Música aviso] cloudscraper no está instalado (pip install cloudscraper): Cloudflare puede bloquear AnimeThemes.")
-        return await client.get(url, params=params)
-    except Exception as e:  # reto sin resolver, timeout, DNS…
-        print(f"[Música aviso] AnimeThemes (cloudscraper): {type(e).__name__}: {str(e)[:120]}")
-        return _SinRespuesta()
+    ultimo = None
+    for nombre, fn in (("curl_cffi", _get_curl_cffi), ("cloudscraper", _get_cloudscraper)):
+        try:
+            r = await asyncio.to_thread(fn, url, params)
+        except ImportError:
+            if nombre not in _AVISADOS_TRANSPORTE:
+                _AVISADOS_TRANSPORTE.add(nombre)
+                extra = " (recomendado: Cloudflare bloquea la huella TLS de Python)" if nombre == "curl_cffi" else ""
+                print(f"[Música aviso] {nombre} no está instalado (pip install {nombre}){extra}.")
+            continue
+        except Exception as e:  # timeout, DNS…
+            print(f"[Música aviso] AnimeThemes ({nombre}): {type(e).__name__}: {str(e)[:120]}")
+            ultimo = _SinRespuesta()
+            continue
+        _dbg(f"AnimeThemes vía {nombre}: HTTP {r.status_code}")
+        if _es_reto_cloudflare(r):
+            ultimo = r
+            continue
+        return r
+    if ultimo is not None:
+        return ultimo
+    return await client.get(url, params=params, headers=HEADERS_AT)  # ningún transporte instalado
 
 
 async def _get_json(client, url: str, params: dict):
@@ -159,8 +198,15 @@ async def _get_json(client, url: str, params: dict):
     con esperas de 5, 15 y 30 s. Muestra el status y el cuerpo de cualquier error. Devuelve (status, json | None)."""
     reintentables = (0, 429, 500, 502, 503, 504) if MODO_MASIVO else (429,)
     esperas = [5.0, 15.0, 30.0] if MODO_MASIVO else [2.0]
+    global _AT_CAIDO_HASTA
     for intento in range(len(esperas) + 1):
         r = await _peticion_at(client, url, params)
+        if _es_reto_cloudflare(r):  # bloqueo por IP/huella: reintentar no sirve; AnimeThemes se salta y se usan Jikan y AnisongDB
+            if time.time() >= _AT_CAIDO_HASTA:
+                print("[Música aviso] Cloudflare bloquea AnimeThemes desde esta conexión (503 con reto de JavaScript): "
+                      "se usan AnisongDB y Jikan. Con «pip install curl_cffi» suele pasar el bloqueo.")
+            _AT_CAIDO_HASTA = time.time() + (1800.0 if MODO_MASIVO else _PAUSA_CAIDO)
+            return r.status_code, None
         if r.status_code in reintentables and intento < len(esperas):
             espera = esperas[intento]
             if r.status_code == 429:
@@ -1586,14 +1632,22 @@ async def _get_jikan(client, ruta: str, params=None):
 
 
 async def temas_jikan(client, nombre: str, info=None):
-    """Openings y endings (título y artista, sin vídeo) de Jikan. → {anime, parecido, openings, endings} | None"""
+    """Openings y endings oficiales de MyAnimeList vía Jikan (título y artista, sin vídeo). Con el mal_id ya resuelto va directo
+    a GET /anime/{mal_id}/themes; si no, busca el anime por nombre. → {anime, parecido, openings, endings} | None"""
+    inf = info or {}
+    if inf.get("mal_id"):
+        temas = await _get_jikan(client, f"/anime/{inf['mal_id']}/themes")
+        t = temas_de_jikan(temas)
+        _dbg(f"Jikan /anime/{inf['mal_id']}/themes → {len(t['openings'])} OP, {len(t['endings'])} ED")
+        if t["openings"] or t["endings"]:
+            return {"anime": (inf.get("oficiales") or [nombre])[0], "parecido": 1.0, "fuente": "jikan", **t}
+        return None
     base = anime_base(nombre)
     datos = await _get_jikan(client, "/anime", {"q": base, "limit": 5, "sfw": "true"})
     mejor = None
     for a in (datos or {}).get("data") or []:
         nombres = [a.get("title"), a.get("title_english"), a.get("title_japanese")] + [x.get("title") for x in a.get("titles") or []]
         p = max((_sim(base, x) for x in nombres if x), default=0.0)
-        inf = info or {}
         if not temporada_ok(nombres, inf.get("n"), inf.get("oficiales") or (), nombre):
             continue
         if mejor is None or p > mejor[0]:
@@ -1644,7 +1698,7 @@ async def temas_anime(client, nombre: str, jikan: bool = True):
         nombres = [a.get("name")] + [x.get("text") for x in _sinonimos(a)]
         parecido = max((_sim(anime_base(nombre), x) for x in nombres if x), default=0.0)
         return {"anime": a.get("name") or nombre, "parecido": parecido, "fuente": "animethemes", **temas_de_anime(a)}
-    if jikan:
+    if jikan:  # sin Cloudflare y con el mal_id ya resuelto: título y artista de los OP/ED (sin vídeo)
         try:
             r = await temas_jikan(client, nombre, info)
             if r:
