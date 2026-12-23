@@ -36,6 +36,14 @@ _CACHE: dict = {}
 _TTL = 6 * 3600
 
 
+def cliente_http(timeout: float = 8.0, conexion: float = 15.0):
+    """httpx.AsyncClient que conecta SOLO por IPv4 (en muchos VPS el IPv6 se cuelga hasta dar ConnectTimeout con Jikan/AniList)
+    y que espera hasta `conexion` s a conectar."""
+    import httpx
+    return httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=conexion), follow_redirects=True, headers=UA,
+                             transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=1))
+
+
 # ---------------------------------------------------------------- consulta a la API de AnimeThemes
 # Los nombres de las relaciones cambian entre versiones de la API (song.artists ↔ song.performances.artist, animesynonyms ↔ synonyms):
 # si una API rechaza un include con 400, se prueba el siguiente, de más a menos completo. El último es el mínimo y siempre vale.
@@ -370,6 +378,8 @@ def variantes_busqueda(nombre: str, info=None) -> list:
     candidatos = list(info.get("oficiales") or [])[:3] + [normalizar_nombre(nombre)]
     if n:  # con «T-2» ni el nombre sin temporada ni el crudo valen (darían la 1ª o nada)
         candidatos += variantes_temporada(base, n, parte)[:4]
+    elif parte:  # «Parte 2» a secas: temporada 1, parte 2 (el nombre sin parte daría la parte 1)
+        candidatos += variantes_parte(base, parte)
     else:
         candidatos += [nombre, base, re.split(r"\s*[:\-–—]\s+", base, maxsplit=1)[0]] + _variantes_pelicula(nombre)
     salida, vistos = [], set()
@@ -542,7 +552,7 @@ def _nombres_anisong(c: dict) -> list:
 # ---- temporadas: nombres normalizados, AniList y guardia contra la Temporada 1
 ANILIST = "https://graphql.anilist.co"
 _ANILIST_Q = ("query($s:String){Page(perPage:12){media(search:$s,type:ANIME,sort:SEARCH_MATCH){"
-              "id idMal status format seasonYear startDate{year month day} title{romaji english native} synonyms}}}")
+              "id idMal status format popularity seasonYear startDate{year month day} title{romaji english native} synonyms}}}")
 _ROMANOS = {"ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8}
 _RE_T = re.compile(r"\b(?:T|S)[-\s]?(\d{1,2})\b", re.I)
 _RE_SEASON = re.compile(r"\b(?:season|temporada|saison)\s*(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th)\s+season\b", re.I)
@@ -565,7 +575,7 @@ def sin_puntuacion(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[\W_]+", " ", s or "")).strip()  # también ☆ ★ ♪ ’ — y demás símbolos
 
 
-def marcas_temporada(texto: str, ultimo_numero: bool = False) -> set:
+def marcas_temporada(texto: str, ultimo_numero: bool = False, partes: bool = True) -> set:
     """Números de temporada/parte que declara un título («Season 2», «2nd Season», «II», «T-2», «Part 2»…).
     ultimo_numero: cuenta también un dígito final («Kono Subarashii Sekai ni Shukufuku wo! 2»)."""
     t = texto or ""
@@ -574,7 +584,7 @@ def marcas_temporada(texto: str, ultimo_numero: bool = False) -> set:
         marcas.add(int(m.group(1) or m.group(2)))
     for m in _RE_T.finditer(t):
         marcas.add(int(m.group(1)))
-    for m in _RE_PART.finditer(t):
+    for m in (_RE_PART.finditer(t) if partes else ()):
         marcas.add(int(m.group(1)))
     m = _RE_ROMANO.search(t.strip())
     if m:
@@ -587,7 +597,7 @@ def marcas_temporada(texto: str, ultimo_numero: bool = False) -> set:
 
 
 def numero_temporada(nombre: str):
-    """Temporada que pide el usuario (2, 3…) o None si no indica ninguna / es la 1. Si solo indica «Parte N», cuenta N."""
+    """Temporada que pide el usuario (2, 3…) o None si no indica ninguna / es la 1. «Parte N» sin «T-N» NO cambia de temporada."""
     t = nombre or ""
     for patron in (_RE_SEASON, _RE_T):
         m = patron.search(t)
@@ -597,10 +607,7 @@ def numero_temporada(nombre: str):
     m = _RE_ROMANO.search(t.strip())
     if m:
         return _ROMANOS[m.group(1).lower()]
-    m = _RE_PART.search(t)
-    if m and int(m.group(1)) > 1:
-        return int(m.group(1))
-    return None
+    return None  # «X Parte 2» sin «T-2» es la temporada 1, parte 2 (ver numero_parte)
 
 
 def _marcas_parte(texto: str) -> set:
@@ -635,6 +642,11 @@ def variantes_temporada(base: str, n: int, parte=None) -> list:
     return v
 
 
+def variantes_parte(base: str, parte: int) -> list:
+    """«Spy x Family Parte 2» (sin T-n) = temporada 1, parte 2: «Part 2», «Season 1 Part 2», «2nd Cour»."""
+    return [f"{base} Part {parte}", f"{base} Season 1 Part {parte}", f"{base} {_ordinal(parte)} Cour"]
+
+
 def _variantes_pelicula(x: str) -> list:
     """«One Piece Movie 8: Episode of Alabasta…» → sin «Movie 8», solo el subtítulo y solo el título de la serie."""
     if not re.search(r"\b(?:movie|film|pel[ií]cula)\b", x or "", re.I):
@@ -648,7 +660,7 @@ def _variantes_pelicula(x: str) -> list:
     return [y for y in salida if y]
 
 
-_RE_DERIVADO = re.compile(r"\b(?:alternative|spin[\s\-]?off|sd|chibi|mini|recap|recaps)\b", re.I)
+_RE_DERIVADO = re.compile(r"\b(?:alternative|spin[\s\-]?off|sd|chibi|mini|recap|recaps|break[\s\-]?time|kyuukei[\s\-]?jikan|puchi)\b", re.I)
 
 
 def palabras_derivado(texto: str) -> set:
@@ -671,6 +683,14 @@ def temporada_ok(nombres: list, n, oficiales=(), pedido: str = "") -> bool:
     coincide_oficial = any(_sim(o, x) >= 0.9 for o in oficiales for x in nombres)
     if n and n > 1:
         return coincide_oficial or any(n in marcas_temporada(x, True) for x in nombres)
+    parte = numero_parte(pedido)
+    if parte:  # «X Parte 2» = temporada 1, parte 2: vale «Part 2» / «2nd Cour», no la parte 1 ni una temporada posterior
+        solo = lambda x: marcas_temporada(x, False, partes=False)
+        if coincide_oficial:
+            return True
+        if nombres and all(solo(x) and 1 not in solo(x) for x in nombres):
+            return False
+        return any(parte in _marcas_parte(x) for x in nombres)
     if coincide_oficial:
         return True
     # temporada 1: se descarta el anime cuyos nombres declaran todos una temporada posterior
@@ -724,6 +744,29 @@ def _fecha_anilist(m: dict):
     return (d.get("year") or 9999, d.get("month") or 0, d.get("day") or 0)
 
 
+_RE_FORMATO_ESPECIAL = re.compile(r"\b(?:ova|oav|special|especial|mini|short|corto|break[\s\-]?time|chibi|ona|movie|film|pel[ií]cula)\b", re.I)
+
+
+def _bonus_formato(m: dict, nombre: str) -> float:
+    """A igualdad de nombre gana la serie de TV más popular; cortos, ONA, OVA y especiales solo si el título los pide."""
+    pide = bool(_RE_FORMATO_ESPECIAL.search(nombre or ""))
+    f = m.get("format")
+    b = 0.0
+    if not pide:
+        b += {"TV": 0.2, None: 0.0, "MOVIE": -0.15}.get(f, -0.3)
+    b += min(int(m.get("popularity") or 0), 200000) / 200000 * 0.1
+    return b
+
+
+def _candidatos_tv(medios: list, nombre: str) -> list:
+    """Medios de tipo TV (con ONA / TV_SHORT solo si el título lo pide o no hay otra cosa), sin spin-offs ni cortos que no se pidieron."""
+    ok = [m for m in medios if not es_derivado(_titulos_anilist(m), nombre)]
+    estrictos = [m for m in ok if m.get("format") in (None, "TV")]
+    if estrictos and not _RE_FORMATO_ESPECIAL.search(nombre or ""):
+        return estrictos
+    return [m for m in ok if m.get("format") in (None, "TV", "TV_SHORT", "ONA")]
+
+
 def _puntuar_parte(m: dict, parte) -> float:
     """+ si el título declara la «Part N» pedida; − si declara una parte posterior y no se pidió ninguna."""
     partes = set()
@@ -735,20 +778,41 @@ def _puntuar_parte(m: dict, parte) -> float:
     return -0.3 if posteriores else 0.0
 
 
+def elegir_anilist_parte(medios: list, nombre: str, parte: int):
+    """«X Parte 2» sin T-n: la entrada «X Part 2» / «2nd Cour» de la temporada 1 (nunca la Temporada 2 ni la parte 1)."""
+    base = anime_base(nombre)
+    tokens_base = set(_norm(base).split())
+    solo = lambda x: marcas_temporada(x, False, partes=False)
+    cand = []
+    for m in _candidatos_tv(medios, nombre):
+        ts = _titulos_anilist(m)
+        if not any(parte in _marcas_parte(x) for x in ts):
+            continue
+        if all(solo(x) and 1 not in solo(x) for x in ts if solo(x)) and any(solo(x) for x in ts):
+            continue  # «… Season 2 Part 2»: otra temporada
+        if not any(tokens_base and tokens_base <= set(_norm(x).split()) for x in ts):
+            continue
+        cand.append(m)
+    if not cand:
+        return None
+    ref = f"{base} Part {parte}"
+    return max(cand, key=lambda m: max(_sim(ref, x) for x in _titulos_anilist(m)) + _bonus_formato(m, nombre))
+
+
 def elegir_anilist(medios: list, nombre: str, n: int, parte=None):
     """Entrada de AniList que es la temporada n de «nombre»: primero la que declara «Season n» / «2nd Season» / «II»…;
     si ninguna, la n-ésima serie de TV de la franquicia por fecha de estreno («Fairy Tail (2014)»). Nunca devuelve la 1ª
     ni un spin-off que no se pidió. Con «Parte p» prefiere la entrada «Part p» / «2nd Cour»."""
     base = anime_base(nombre)
     tokens_base = set(_norm(base).split())
-    tv = [m for m in medios if m.get("format") in (None, "TV", "TV_SHORT", "ONA")
-          and not es_derivado(_titulos_anilist(m), nombre)]
+    tv = _candidatos_tv(medios, nombre)
     es_primera = lambda m: any(_norm(x) == _norm(base) for x in _titulos_anilist(m))
     posibles = [m for m in tv if not es_primera(m)]
     con_marca = [m for m in posibles if any(n in marcas_temporada(x, True) for x in _titulos_anilist(m))]
     if con_marca:
-        pedido = normalizar_nombre(nombre)
-        return max(con_marca, key=lambda m: max(_sim(pedido, x) for x in _titulos_anilist(m)) + _puntuar_parte(m, parte))
+        pedidos = [normalizar_nombre(nombre)] + variantes_temporada(base, n)[:2]  # «Season 2» y «2nd Season»
+        return max(con_marca, key=lambda m: max(_sim(pd, x) for pd in pedidos for x in _titulos_anilist(m)) + _puntuar_parte(m, parte)
+                   + _bonus_formato(m, nombre))
     subtitulo = set(_norm(re.split(r"\s*[:\-–—]\s+", base, maxsplit=1)[1]).split()) if re.search(r"\s[:\-–—]\s|:\s", base) else set()
     if subtitulo:  # la temporada se identifica por su subtítulo, sin marca de número en el título
         por_subtitulo = [m for m in tv if any(subtitulo <= set(_norm(x).split()) for x in _titulos_anilist(m))]
@@ -765,13 +829,14 @@ def elegir_anilist_generico(medios: list, nombre: str):
     """Para nombres sin temporada (o en español / abreviados / películas con subtítulo largo): (entrada, parecido) de la que
     más se parece por título o sinónimo, comparando también sin «Movie N:», sin símbolos y sin el sufijo «(2002)»."""
     refs = [x for x in dict.fromkeys([nombre, anime_base(nombre), sin_puntuacion(nombre)] + _variantes_pelicula(nombre)) if x]
-    mejor = (0.0, None)
+    mejor = (0.0, None, 0.0)
     for m in medios:
         if es_derivado(_titulos_anilist(m), nombre):
             continue
         p = max((_sim(r, x) for r in refs for x in _titulos_anilist(m)), default=0.0)
-        if p >= 0.6 and p > mejor[0]:
-            mejor = (p, m)
+        clave = p + _bonus_formato(m, nombre)
+        if p >= 0.6 and (mejor[1] is None or clave > mejor[2]):
+            mejor = (p, m, clave)
     return (mejor[1], mejor[0]) if mejor[1] else (None, 0.0)
 
 
@@ -780,6 +845,8 @@ def variantes_anilist(nombre: str, n, parte=None) -> list:
     base = re.sub(r"\s*\bPart \d{1,2}\b", "", anime_base(normalizar_nombre(nombre))).strip() or anime_base(nombre)
     if n:
         v = [normalizar_nombre(nombre)] + variantes_temporada(base, n, parte)[:3] + [f"{base} Part {n}"]
+    elif parte:
+        v = variantes_parte(base, parte) + [normalizar_nombre(nombre)]
     else:
         v = [nombre, normalizar_nombre(nombre), sin_puntuacion(nombre)] + _variantes_pelicula(nombre) + [base]
     return list(dict.fromkeys(x for x in v if x))
@@ -795,7 +862,7 @@ def _jikan_a_medio(a: dict) -> dict:
         "id": None, "idMal": a.get("mal_id"), "origen": "jikan",
         "status": {"Not yet aired": "NOT_YET_RELEASED", "Currently Airing": "RELEASING", "Finished Airing": "FINISHED"}.get(a.get("status")),
         "format": {"TV": "TV", "Movie": "MOVIE", "OVA": "OVA", "ONA": "ONA", "Special": "SPECIAL", "Music": "MUSIC"}.get(a.get("type")),
-        "seasonYear": a.get("year") or desde.get("year"),
+        "seasonYear": a.get("year") or desde.get("year"), "popularity": a.get("members") or 0,
         "startDate": {"year": desde.get("year"), "month": desde.get("month"), "day": desde.get("day")},
         "title": {"romaji": a.get("title"), "english": a.get("title_english"), "native": a.get("title_japanese")},
         "synonyms": [x for x in dict.fromkeys(sinonimos) if x],
@@ -837,12 +904,15 @@ async def _resolver_medio(client, nombre: str, n, parte, jikan: bool = True):
         if n:
             m = elegir_anilist(medios, nombre, n, parte)
             return (m, 1.0) if m else (None, 0.0)
+        if parte:
+            m = elegir_anilist_parte(medios, nombre, parte)
+            return (m, 1.0) if m else (None, 0.0)
         return elegir_anilist_generico(medios, nombre)
 
     for fuente in ("anilist", "jikan"):
         if fuente == "jikan" and not jikan:
             break
-        textos = variantes_anilist(nombre, n, parte)[:4 if n else 3]
+        textos = variantes_anilist(nombre, n, parte)[:4 if (n or parte) else 3]
         if fuente == "jikan":
             textos = textos[:2]
         for t in textos:
@@ -868,11 +938,14 @@ def _oficiales_de(m: dict, nombre: str, n) -> list:
 
 
 def _armar_consultas(oficiales: list, nombre: str, n, parte=None) -> list:
-    """Nombres a probar en AnisongDB. Con «T-n» primero los títulos oficiales (el nombre crudo daría la 1ª temporada);
-    sin temporada primero el nombre tal cual y después los oficiales."""
+    """Nombres a probar en AnisongDB. Primero los títulos oficiales exactos (el romaji de AniList/MAL: AnisongDB indexa con ellos),
+    después las formas normalizadas; si el oficial lleva «Part N» también sin ella, porque a veces ambas partes comparten ficha."""
+    sin_parte = [re.sub(r"\s*\bPart\s*\d+\s*$", "", o, flags=re.I).strip() for o in oficiales]
     if n:
         directos = [normalizar_nombre(nombre)] + variantes_temporada(anime_base(nombre), n, parte)[:2]
-        orden = oficiales + directos
+        orden = oficiales + [x for x in sin_parte if x not in oficiales] + directos
+    elif parte:
+        orden = oficiales + variantes_parte(anime_base(nombre), parte) + [x for x in sin_parte if x not in oficiales]
     else:
         directos = [nombre, normalizar_nombre(nombre), anime_base(nombre)] + _variantes_pelicula(nombre)
         orden = directos + oficiales
@@ -882,7 +955,7 @@ def _armar_consultas(oficiales: list, nombre: str, n, parte=None) -> list:
             if v and v.lower() not in vistos:
                 vistos.add(v.lower())
                 consultas.append(v)
-    return consultas[:10]
+    return consultas[:12]
 
 
 async def info_anime(client, nombre: str, jikan: bool = True) -> dict:
@@ -908,7 +981,7 @@ async def info_anime(client, nombre: str, jikan: bool = True) -> dict:
             info["anilist_id"] = m.get("id")
             # el id solo se usa si la coincidencia es firme: con temporada pedida, la elegida por marca/franquicia;
             # sin ella, un título casi idéntico que no sea de una temporada posterior
-            if n or (p >= 0.9 and temporada_ok(_titulos_anilist(m), None, (), nombre)):
+            if n or parte or (p >= 0.9 and temporada_ok(_titulos_anilist(m), None, (), nombre)):
                 info["mal_id"] = m.get("idMal")
     except Exception as e:
         print(f"[Música aviso] resolución «{nombre}»: {type(e).__name__}: {e}")
@@ -1401,7 +1474,7 @@ async def sugerencias_youtube(anime: str, q: str, tipo: str) -> list:
     palabra = "opening" if tipo == "OP" else "ending"
     consulta = f"{q} {anime_base(anime)} {palabra} TV size".strip()
     try:
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=UA) as client:
+        async with cliente_http(8.0) as client:
             if os.environ.get("YOUTUBE_API_KEY"):
                 crudos = [{"id": i, "titulo": t, "canal": "", "duracion": ""} for i, t in await _resultados_youtube(client, consulta)]
             else:
@@ -1415,7 +1488,7 @@ async def sugerencias_youtube(anime: str, q: str, tipo: str) -> list:
     # solo se ofrecen vídeos que YouTube deja incrustar (oEmbed devuelve 401/403 si el propietario lo bloquea)
     crudos = crudos[:12]
     try:
-        async with httpx.AsyncClient(timeout=6.0, follow_redirects=True, headers=UA) as client:
+        async with cliente_http(6.0) as client:
             permitidos = await asyncio.gather(*[embebible(client, v["id"]) for v in crudos])
         crudos = [v for v, ok in zip(crudos, permitidos) if ok]
     except Exception as e:
@@ -1610,12 +1683,26 @@ def temas_de_jikan(datos: dict) -> dict:
 
 
 async def _get_jikan(client, ruta: str, params=None):
-    """GET a Jikan respetando su límite (3 consultas/s y 60/min: ver _pausa) y un reintento si responde 429."""
+    """GET a Jikan respetando su límite (3 consultas/s y 60/min: ver _pausa), con un reintento si responde 429 y otro si no conecta.
+    None si no hay respuesta válida (nunca lanza)."""
+    global _JIKAN_CAIDO_HASTA
+    if time.time() < _JIKAN_CAIDO_HASTA:
+        return None
     r = None
-    for intento in range(2):
+    for intento in range(3):
         await _pausa("jikan", 0.45)
-        r = await client.get(f"{JIKAN}{ruta}", params=params)
-        if r.status_code == 429 and intento == 0:
+        try:
+            r = await client.get(f"{JIKAN}{ruta}", params=params)
+        except Exception as e:  # ConnectTimeout, DNS, IPv6 colgado…
+            print(f"[Música aviso] Jikan {ruta}: {type(e).__name__} {str(e)[:80]}")
+            r = None
+            if intento < 2:
+                await asyncio.sleep(2.0)
+                continue
+            if not MODO_MASIVO:
+                _JIKAN_CAIDO_HASTA = time.time() + 60
+            return None
+        if r.status_code == 429 and intento < 2:
             try:
                 espera = min(float(r.headers.get("Retry-After", 1.5)), 8.0)
             except (TypeError, ValueError, AttributeError):
@@ -1719,7 +1806,7 @@ async def sugerencias(anime: str) -> dict:
     import httpx
     vacio = {"anime": "", "openings": [], "endings": []}
     try:
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=UA) as client:
+        async with cliente_http(8.0) as client:
             t = await temas_anime(client, anime)
     except Exception as e:
         print(f"[Música aviso] sugerencias: {type(e).__name__}: {e}")
@@ -1735,7 +1822,7 @@ async def validar(anime: str, tema: str, tipo: str) -> dict:
     """Si AnimeThemes sabe que el tema es de OTRO anime, estado «otro_anime»; si no puede saberlo, «desconocido»."""
     import httpx
     try:
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=UA) as client:
+        async with cliente_http(8.0) as client:
             a = await _anime_en_animethemes(client, anime)
             if a:
                 th, p = mejor_tema([t for t in a.get("animethemes") or [] if str(t.get("type")).upper() == tipo], tema, None)
@@ -1766,7 +1853,7 @@ async def buscar(anime: str, tema: str, tipo: str, n=None, url=None, solo=None) 
     resultado = None
     contexto = {}
     aviso_url = ""
-    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=UA) as client:
+    async with cliente_http(8.0) as client:
         if url and not solo:  # URL pegada a mano en el formulario: manda sobre cualquier búsqueda
             try:
                 resultado = await resolver_url(client, url, tema, tipo, anime)

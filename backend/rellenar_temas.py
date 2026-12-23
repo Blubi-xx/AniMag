@@ -129,7 +129,7 @@ async def _principal(args):
     ms.MODO_MASIVO = True  # ante 429/503 espera y reintenta, en vez de apagar la fuente 2 minutos (que dejaba fichas sin buscar)
     if args.diagnostico:
         ms.DEPURAR = True
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True, headers=ms.UA) as http:
+        async with ms.cliente_http(15.0, 15.0) as http:
             print("— Sondeo de AnimeThemes (status y cuerpo reales) —")
             await ms.sondear_animethemes(http)
             for nombre in args.diagnostico:
@@ -143,7 +143,7 @@ async def _principal(args):
         print(f"Copia de seguridad: {copia}")
     conn = db.get_connection()
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True, headers=ms.UA) as http:
+        async with ms.cliente_http(15.0, 15.0) as http:
             r = await rellenar(conn, http, args.simular, args.minimo, jikan=not args.sin_jikan)
     finally:
         conn.close()
