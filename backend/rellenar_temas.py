@@ -18,6 +18,7 @@ Requisitos: pip install httpx cloudscraper
 Uso (desde la carpeta backend, con el entorno donde instalaste las dependencias):
     python rellenar_temas.py --simular      # solo muestra lo que haría
     python rellenar_temas.py                # rellena de verdad
+    python rellenar_temas.py --diagnostico "Sousou no Frieren T-2"   # traza paso a paso (no escribe nada)
 Opciones: --pausa 0.7 (segundos entre consultas) · --minimo 0.6 (parecido mínimo del nombre) · --db RUTA
 """
 import argparse
@@ -122,6 +123,17 @@ async def _principal(args):
         sys.exit(f"No existe la base de datos: {db.DB_PATH}")
     db.init_db()  # añade la columna temas_extra si tu animag.db es anterior
     ms.PAUSA_CONSULTAS = args.pausa  # pausa entre consultas, también las de cloudscraper (que no pasan por httpx)
+    ms.MODO_MASIVO = True  # ante 429/503 espera y reintenta, en vez de apagar la fuente 2 minutos (que dejaba fichas sin buscar)
+    if args.diagnostico:
+        ms.DEPURAR = True
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True, headers=ms.UA) as http:
+            print("— Sondeo de AnimeThemes (status y cuerpo reales) —")
+            await ms.sondear_animethemes(http)
+            for nombre in args.diagnostico:
+                print(f"\n— Resolución de «{nombre}» —")
+                t = await ms.temas_anime(http, nombre, jikan=False)
+                print("RESULTADO:", json.dumps(t, ensure_ascii=False)[:600] if t else "ninguno")
+        return
     if not args.simular:
         copia = db.DB_PATH.with_name(f"{db.DB_PATH.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
         shutil.copy2(db.DB_PATH, copia)
@@ -146,5 +158,8 @@ if __name__ == "__main__":
     ap.add_argument("--simular", action="store_true", help="no guarda nada, solo muestra lo que haría")
     ap.add_argument("--pausa", type=float, default=0.7, help="segundos entre consultas (por defecto 0.7; AnimeThemes, Jikan y AniList además tienen tope por minuto)")
     ap.add_argument("--minimo", type=float, default=0.6, help="parecido mínimo del nombre, de 0 a 1 (por defecto 0.6)")
+    ap.add_argument("--diagnostico", nargs="+", metavar="TÍTULO",
+                    help="no toca la base de datos: sondea AnimeThemes e imprime cada paso de la resolución de esos títulos, "
+                         "p. ej. --diagnostico \"Sousou no Frieren T-2\" \"Re:Zero T-2 Parte 2\"")
     ap.add_argument("--db", help="ruta de animag.db (por defecto la del backend)")
     asyncio.run(_principal(ap.parse_args()))

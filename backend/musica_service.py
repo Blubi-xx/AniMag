@@ -37,9 +37,52 @@ _TTL = 6 * 3600
 
 
 # ---------------------------------------------------------------- consulta a la API de AnimeThemes
-_VARIANTES_ANIME = [("/anime", INCLUDE_ANIMETHEMES), ("/anime", INCLUDE_ANIMETHEMES_NUEVO),
-                    ("/api/anime", INCLUDE_ANIMETHEMES), ("/api/anime", INCLUDE_ANIMETHEMES_NUEVO)]
+# Los nombres de las relaciones cambian entre versiones de la API (song.artists ↔ song.performances.artist, animesynonyms ↔ synonyms):
+# si una API rechaza un include con 400, se prueba el siguiente, de más a menos completo. El último es el mínimo y siempre vale.
+_INCLUDES_AT = [
+    INCLUDE_ANIMETHEMES,
+    INCLUDE_ANIMETHEMES_NUEVO,
+    "animethemes.song.artists,animethemes.animethemeentries.videos",
+    "animethemes.song.performances.artist,animethemes.animethemeentries.videos",
+    "animethemes.song,animethemes.animethemeentries.videos",
+]
+_VARIANTES_ANIME = [("/anime", inc) for inc in _INCLUDES_AT] + [("/api/anime", _INCLUDES_AT[0]), ("/api/anime", _INCLUDES_AT[-1])]
 _VARIANTE_BUENA = None  # la combinación ruta+include que funcionó, para no volver a probar las demás
+_FILTROS_NO: set = set()  # parámetros filter[...] que la API rechazó con un include ya conocido como bueno
+
+MODO_MASIVO = False  # rellenar_temas.py lo activa: ante 429/503 espera y reintenta en vez de desactivar la fuente 2 minutos
+DEPURAR = False      # rellenar_temas.py --diagnostico: imprime cada petición y su resultado
+_FALLOS: dict = {}
+_AVISADOS: set = set()
+
+
+def _dbg(*a):
+    if DEPURAR:
+        print("[dbg]", *a)
+
+
+def _fallo_api(clave: str) -> bool:
+    """Anota un fallo de la API; True cuando son 3 seguidos y toca saltársela un rato (nunca en modo masivo)."""
+    if MODO_MASIVO:
+        return False
+    _FALLOS[clave] = _FALLOS.get(clave, 0) + 1
+    return _FALLOS[clave] >= 3
+
+
+def _api_ok(clave: str):
+    _FALLOS[clave] = 0
+
+
+def _avisar_http(api: str, r, url: str, params: dict):
+    """Imprime (una vez por tipo de error, o siempre en --diagnostico) el status y el cuerpo del error de una API."""
+    params = params or {}
+    clave = (api, r.status_code, url, tuple(sorted(k for k in params if k != "q")), params.get("include"))
+    if clave in _AVISADOS and not DEPURAR:
+        return
+    _AVISADOS.add(clave)
+    cuerpo = re.sub(r"\s+", " ", str(getattr(r, "text", "") or ""))[:300]
+    print(f"[Música aviso] {api} HTTP {r.status_code} en {url} "
+          f"{ {k: v for k, v in params.items() if k != 'include'} } include={params.get('include')}: {cuerpo}")
 
 
 PAUSA_CONSULTAS = 0.0   # segundos mínimos entre consultas a AnimeThemes (rellenar_temas.py lo sube a 0.4)
@@ -112,28 +155,73 @@ async def _peticion_at(client, url: str, params: dict):
 
 
 async def _get_json(client, url: str, params: dict):
-    """GET a AnimeThemes con un reintento si limita el ritmo (429). Devuelve (status, json | None)."""
-    r = await _peticion_at(client, url, params)
-    if r.status_code == 429:
-        try:
-            espera = min(float(r.headers.get("Retry-After", 2)), 8.0)
-        except (TypeError, ValueError, AttributeError):
-            espera = 2.0
-        await asyncio.sleep(espera)
+    """GET a AnimeThemes. Ante 429 espera (Retry-After) y reintenta una vez; en modo masivo reintenta también 5xx / sin respuesta
+    con esperas de 5, 15 y 30 s. Muestra el status y el cuerpo de cualquier error. Devuelve (status, json | None)."""
+    reintentables = (0, 429, 500, 502, 503, 504) if MODO_MASIVO else (429,)
+    esperas = [5.0, 15.0, 30.0] if MODO_MASIVO else [2.0]
+    for intento in range(len(esperas) + 1):
         r = await _peticion_at(client, url, params)
+        if r.status_code in reintentables and intento < len(esperas):
+            espera = esperas[intento]
+            if r.status_code == 429:
+                try:
+                    espera = max(1.0, min(float(r.headers.get("Retry-After", espera)), 30.0))
+                except (TypeError, ValueError, AttributeError):
+                    pass
+            _dbg(f"AnimeThemes {r.status_code}: espero {espera:.0f} s y reintento")
+            await asyncio.sleep(espera)
+            continue
+        break
     if r.status_code != 200:
+        _avisar_http("AnimeThemes", r, url, params)
         return r.status_code, None
     try:
         return 200, r.json()
     except ValueError:
+        print(f"[Música aviso] AnimeThemes devolvió un cuerpo que no es JSON: {str(getattr(r, 'text', ''))[:200]}")
         return 200, None
+
+
+async def _pedir_anime(client, filtros: dict):
+    """Una consulta de anime a AnimeThemes con los filtros dados, probando rutas/includes hasta que la API acepte alguno.
+    → lista de anime (puede estar vacía) | None si la API está caída o bloqueada."""
+    global _VARIANTE_BUENA, _AT_CAIDO_HASTA
+    if time.time() < _AT_CAIDO_HASTA:
+        return None
+    for k in filtros:
+        if k in _FILTROS_NO:
+            return []
+    candidatas = [_VARIANTE_BUENA] if _VARIANTE_BUENA else _VARIANTES_ANIME
+    rutas_404, rechazos = set(), 0
+    for ruta, include in candidatas:
+        if ruta in rutas_404:
+            continue
+        status, datos = await _get_json(client, f"{ANIMETHEMES}{ruta}", {**filtros, "include": include, "page[size]": 15})
+        if status in (0, 403, 429, 500, 502, 503, 504):
+            if _fallo_api("at"):
+                _AT_CAIDO_HASTA = time.time() + _PAUSA_CAIDO
+                print(f"[Música aviso] AnimeThemes falló 3 veces seguidas (último {status}): uso otras fuentes durante {int(_PAUSA_CAIDO)} s")
+            return None
+        if status == 404:
+            rutas_404.add(ruta)
+            continue
+        if status != 200 or datos is None:  # 400/422: include o filtro no válidos en esta versión de la API
+            rechazos += 1
+            continue
+        _api_ok("at")
+        _VARIANTE_BUENA = (ruta, include)
+        animes = datos.get("anime") or datos.get("animes") or []
+        _dbg(f"AnimeThemes OK {ruta} {filtros} → {len(animes)} anime")
+        return animes
+    if _VARIANTE_BUENA and rechazos:  # el include ya funcionaba con otros filtros: es este filtro el que la API no admite
+        _FILTROS_NO.update(k for k in filtros if k.startswith("filter["))
+        print(f"[Música aviso] AnimeThemes no admite {sorted(k for k in filtros if k.startswith('filter['))}: se deja de usar")
+    return []
 
 
 async def consultar_anime(client, nombre: str) -> list:
     """Anime de AnimeThemes que encajan con el nombre, con temas, cantantes y vídeos incluidos.
-    GET /anime?q=<nombre>&include=animethemes.song.artists,animethemes.animethemeentries.videos…; si q no encuentra nada,
-    se prueba filter[name]. Devuelve [] si la API no responde."""
-    global _VARIANTE_BUENA, _AT_CAIDO_HASTA
+    GET /anime?q=<nombre>&include=…; si q no da nada, filter[slug] y filter[name]. [] si la API no responde."""
     if time.time() < _AT_CAIDO_HASTA or not (nombre or "").strip():
         return []
     clave_cache = ("at", nombre.strip().lower())
@@ -141,57 +229,35 @@ async def consultar_anime(client, nombre: str) -> list:
     if c and c[0] > time.time():
         return c[1]
     slug = slug_animethemes(nombre)
-    # 1) slug exacto (rápido y sin ambigüedad), 2) búsqueda general q=, 3) nombre exacto
-    filtros = [("filter[slug]", slug)] if slug else []
-    filtros += [("q", nombre), ("filter[name]", nombre)]
-    for ruta, include in ([_VARIANTE_BUENA] if _VARIANTE_BUENA else _VARIANTES_ANIME):
-        for filtro, valor in filtros:
-            status, datos = await _get_json(client, f"{ANIMETHEMES}{ruta}", {filtro: valor, "include": include, "page[size]": 15})
-            if status in (0, 403, 429, 500, 502, 503, 504):  # bloqueo de Cloudflare o API caída: probar otra ruta no sirve
-                _AT_CAIDO_HASTA = time.time() + _PAUSA_CAIDO
-                print(f"[Música aviso] AnimeThemes respondió {status}: uso Jikan durante {int(_PAUSA_CAIDO)} s")
-                return []
-            if status != 200 or datos is None:
-                break  # esta variante no vale (400/404): se prueba la siguiente
-            _VARIANTE_BUENA = (ruta, include)
-            animes = datos.get("anime") or datos.get("animes") or []
-            if animes:
-                _CACHE[clave_cache] = (time.time() + 3600, animes)
-                return animes
-        if _VARIANTE_BUENA:  # la API respondió bien pero no conoce ese nombre: no se repite durante un rato
-            _CACHE[clave_cache] = (time.time() + 600, [])
-            break
+    filtros = [{"q": nombre}] + ([{"filter[slug]": slug}] if slug else []) + [{"filter[name]": nombre}]
+    for f in filtros:
+        animes = await _pedir_anime(client, f)
+        if animes is None:
+            return []
+        if animes:
+            _CACHE[clave_cache] = (time.time() + 3600, animes)
+            return animes
+    if _VARIANTE_BUENA:  # la API respondió bien pero no conoce ese nombre: no se repite durante un rato
+        _CACHE[clave_cache] = (time.time() + 600, [])
     return []
 
 
 async def consultar_anime_mal(client, mal_id) -> list:
     """Anime de AnimeThemes con ese id de MyAnimeList (recurso externo): coincidencia exacta, sin depender del nombre.
     GET /anime?filter[has]=resources&filter[site]=MyAnimeList&filter[external_id]=<id>&include=…"""
-    global _VARIANTE_BUENA, _AT_CAIDO_HASTA
     try:
         mal_id = int(mal_id)
     except (TypeError, ValueError):
-        return []
-    if time.time() < _AT_CAIDO_HASTA:
         return []
     clave_cache = ("at_mal", mal_id)
     c = _CACHE.get(clave_cache)
     if c and c[0] > time.time():
         return c[1]
-    filtros = {"filter[has]": "resources", "filter[site]": "MyAnimeList", "filter[external_id]": str(mal_id), "page[size]": 15}
-    for ruta, include in ([_VARIANTE_BUENA] if _VARIANTE_BUENA else _VARIANTES_ANIME):
-        status, datos = await _get_json(client, f"{ANIMETHEMES}{ruta}", {**filtros, "include": include})
-        if status in (0, 403, 429, 500, 502, 503, 504):
-            _AT_CAIDO_HASTA = time.time() + _PAUSA_CAIDO
-            print(f"[Música aviso] AnimeThemes respondió {status}: uso Jikan durante {int(_PAUSA_CAIDO)} s")
-            return []
-        if status != 200 or datos is None:
-            continue
-        _VARIANTE_BUENA = (ruta, include)
-        animes = datos.get("anime") or datos.get("animes") or []
-        _CACHE[clave_cache] = (time.time() + (3600 if animes else 600), animes)
-        return animes
-    return []
+    animes = await _pedir_anime(client, {"filter[has]": "resources", "filter[site]": "MyAnimeList", "filter[external_id]": str(mal_id)})
+    if animes is None:
+        return []
+    _CACHE[clave_cache] = (time.time() + (3600 if animes else 600), animes)
+    return animes
 
 
 async def _lotes_animethemes(client, anime: str, info: dict):
@@ -358,21 +424,31 @@ async def consultar_anisongdb(client, nombre: str) -> list:
     global _ANISONGDB_CAIDO_HASTA
     if time.time() < _ANISONGDB_CAIDO_HASTA or not (nombre or "").strip():
         return []
+    reintentables = (0, 429, 500, 502, 503, 504) if MODO_MASIVO else (429,)
+    esperas = [5.0, 15.0, 30.0] if MODO_MASIVO else [2.0]
     for parcial in (False, True):
         r = await _peticion_anisongdb(client, _cuerpo_anisongdb(nombre, parcial))
-        if r.status_code == 429:
-            await asyncio.sleep(2.0)
+        for espera in esperas:
+            if r.status_code not in reintentables:
+                break
+            _dbg(f"AnisongDB {r.status_code}: espero {espera:.0f} s y reintento")
+            await asyncio.sleep(espera)
             r = await _peticion_anisongdb(client, _cuerpo_anisongdb(nombre, parcial))
         if r.status_code in (0, 403, 429, 500, 502, 503, 504):
-            _ANISONGDB_CAIDO_HASTA = time.time() + _PAUSA_CAIDO
-            print(f"[Música aviso] AnisongDB respondió {r.status_code}: se usan las fuentes de respaldo durante {int(_PAUSA_CAIDO)} s")
+            _avisar_http("AnisongDB", r, ANISONGDB, {})
+            if _fallo_api("asdb"):
+                _ANISONGDB_CAIDO_HASTA = time.time() + _PAUSA_CAIDO
+                print(f"[Música aviso] AnisongDB falló 3 veces seguidas (último {r.status_code}): se usan las fuentes de respaldo durante {int(_PAUSA_CAIDO)} s")
             return []
         if r.status_code != 200:
+            _avisar_http("AnisongDB", r, ANISONGDB, {})
             continue
+        _api_ok("asdb")
         try:
             canciones = _lista_de_respuesta(r.json())
         except ValueError:
             continue
+        _dbg(f"AnisongDB «{nombre}» parcial={parcial} → {len(canciones)} canciones")
         if canciones:
             return canciones
     return []
@@ -582,8 +658,10 @@ async def _anilist(client, texto: str) -> list:
             await asyncio.sleep(espera)
             continue
         if r.status_code != 200:
+            _avisar_http("AniList", r, ANILIST, {})
             return []
         try:
+            _dbg(f"AniList «{texto}» → {len((((r.json() or {}).get('data') or {}).get('Page') or {}).get('media') or [])} resultados")
             return (((r.json() or {}).get("data") or {}).get("Page") or {}).get("media") or []
         except ValueError:
             return []
@@ -625,6 +703,11 @@ def elegir_anilist(medios: list, nombre: str, n: int, parte=None):
     if con_marca:
         pedido = normalizar_nombre(nombre)
         return max(con_marca, key=lambda m: max(_sim(pedido, x) for x in _titulos_anilist(m)) + _puntuar_parte(m, parte))
+    subtitulo = set(_norm(re.split(r"\s*[:\-–—]\s+", base, maxsplit=1)[1]).split()) if re.search(r"\s[:\-–—]\s|:\s", base) else set()
+    if subtitulo:  # la temporada se identifica por su subtítulo, sin marca de número en el título
+        por_subtitulo = [m for m in tv if any(subtitulo <= set(_norm(x).split()) for x in _titulos_anilist(m))]
+        if por_subtitulo:
+            return min(por_subtitulo, key=_fecha_anilist)
     franquicia = sorted([m for m in tv if any(tokens_base and tokens_base <= set(_norm(x).split()) for x in _titulos_anilist(m))],
                         key=_fecha_anilist)
     if len(franquicia) >= n:
@@ -784,6 +867,8 @@ async def info_anime(client, nombre: str, jikan: bool = True) -> dict:
     except Exception as e:
         print(f"[Música aviso] resolución «{nombre}»: {type(e).__name__}: {e}")
     info["consultas"] = _armar_consultas(info["oficiales"], nombre, n, parte)
+    _dbg(f"«{nombre}» → n={n} parte={parte} mal_id={info['mal_id']} anilist_id={info['anilist_id']} estado={info['estado']} "
+         f"año={info['anio']} oficiales={info['oficiales'][:3]} consultas={info['consultas'][:6]}")
     _CACHE[clave] = (time.time() + (_TTL if (info["oficiales"] or info["respondio"]) else 300), info)
     return info
 
@@ -1661,3 +1746,22 @@ async def buscar(anime: str, tema: str, tipo: str, n=None, url=None, solo=None) 
     if resultado:
         _CACHE[clave] = (time.time() + _TTL, resultado)
     return resultado or {"fuente": None}
+
+
+async def sondear_animethemes(client, mal_id: int = 52991, texto: str = "Sousou no Frieren"):
+    """Diagnóstico: lanza peticiones reales a AnimeThemes (búsqueda por texto y por id de MyAnimeList con cada include) y muestra
+    el status y el principio del cuerpo, para ver qué sintaxis acepta la API de verdad."""
+    casos = [("q", {"q": texto}), ("MAL id", {"filter[has]": "resources", "filter[site]": "MyAnimeList", "filter[external_id]": str(mal_id)}),
+             ("slug", {"filter[slug]": slug_animethemes(texto)}), ("name", {"filter[name]": texto})]
+    for etiqueta, filtros in casos:
+        for ruta, include in _VARIANTES_ANIME:
+            r = await _peticion_at(client, f"{ANIMETHEMES}{ruta}", {**filtros, "include": include, "page[size]": 3})
+            cuerpo = re.sub(r"\s+", " ", str(getattr(r, "text", "") or ""))[:160]
+            animes = []
+            try:
+                animes = (r.json() or {}).get("anime") or []
+            except Exception:
+                pass
+            print(f"[{etiqueta}] {ruta} include={include}\n    → HTTP {r.status_code}, {len(animes)} anime. {cuerpo}")
+            if r.status_code == 200:
+                break  # con un include válido basta
