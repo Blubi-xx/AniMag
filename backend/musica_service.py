@@ -542,6 +542,12 @@ def _tipo_anisong(c: dict):
     return tipo, (int(m.group(2)) if m.group(2) else None)
 
 
+def _anio_vintage(c: dict):
+    """Año de emisión de una canción de AnisongDB según animeVintage («Winter 2026» → 2026); None si no lo trae."""
+    m = re.search(r"\b(19|20)\d{2}\b", str(c.get("animeVintage") or ""))
+    return int(m.group(0)) if m else None
+
+
 def _nombres_anisong(c: dict) -> list:
     nombres = [c.get("animeENName"), c.get("animeJPName")]
     alt = c.get("animeAltName") or []
@@ -684,8 +690,9 @@ def temporada_ok(nombres: list, n, oficiales=(), pedido: str = "", compartida: b
     if es_derivado(nombres, pedido, oficiales):
         return False
     coincide_oficial = any(_sim(o, x) >= 0.9 for o in oficiales for x in nombres)
-    if n and n > 1:
-        return coincide_oficial or any(n in marcas_temporada(x, True) for x in nombres)
+    if n and n > 1:  # coincidencia exacta con un título oficial (la «contenida» valdría la Temporada 1: «Frieren» ⊂ «Frieren 2nd Season»)
+        exacta = any(_norm(o) == _norm(x) for o in oficiales for x in nombres)
+        return exacta or any(n in marcas_temporada(x, True) for x in nombres)
     parte = numero_parte(pedido)
     if parte:  # «X Parte 2» = temporada 1, parte 2: vale «Part 2» / «2nd Cour», no la parte 1 ni una temporada posterior
         solo = lambda x: marcas_temporada(x, False, partes=False)
@@ -974,13 +981,15 @@ def _armar_consultas(oficiales: list, nombre: str, n, parte=None) -> list:
     else:
         directos = [nombre, normalizar_nombre(nombre), anime_base(nombre)] + _variantes_pelicula(nombre)
         orden = directos + oficiales
+    if n or parte:  # último recurso: la franquicia entera (AMQ a veces llama a la 2ª temporada igual que a la 1ª); luego se filtra por año
+        orden = orden + [anime_base(nombre)] + [anime_base(o) for o in oficiales[:2]]
     consultas, vistos = [], set()
     for x in orden:
         for v in (x, sin_puntuacion(x)):
             if v and v.lower() not in vistos:
                 vistos.add(v.lower())
                 consultas.append(v)
-    return consultas[:12]
+    return consultas[:16]
 
 
 async def info_anime(client, nombre: str, jikan: bool = True) -> dict:
@@ -1069,18 +1078,35 @@ def temas_de_anisongdb(canciones: list, anime: str, info=None):
         if not isinstance(c, dict):
             continue
         nombres = _nombres_anisong(c)
-        clave = c.get("annId") or (nombres[0] if nombres else None)
+        clave = c.get("annId") or ((nombres[0], _anio_vintage(c)) if nombres else None)
         if clave is None:
             continue
         g = grupos.setdefault(clave, {"nombres": nombres, "canciones": []})
         g["canciones"].append(c)
+    anio = info.get("anio")
     mejor = None
     for g in grupos.values():
+        anios = [y for y in (_anio_vintage(c) for c in g["canciones"]) if y]
+        g["anio"] = max(set(anios), key=anios.count) if anios else None
+        por_anio = False
         if not temporada_ok(g["nombres"], n, oficiales, anime, compartida=True):
-            continue  # p. ej. «T-2» nunca recibe los temas de la Temporada 1
+            # Ficha de AMQ sin número de temporada en el nombre: vale si su año (animeVintage) es el de la temporada que dio AniList
+            sin_marca = not any(marcas_temporada(x, True) for x in g["nombres"])
+            if (n and n > 1 and anio and g["anio"] and g["anio"] == anio and sin_marca
+                    and not es_derivado(g["nombres"], anime, oficiales)):
+                por_anio = True
+            else:
+                continue  # p. ej. «T-2» nunca recibe los temas de la Temporada 1
+        g["por_anio"] = por_anio
+        if anio and n and n > 1 and len(set(anios)) > 1:  # ficha que mezcla años: solo las canciones de esa temporada
+            propias = [c for c in g["canciones"] if _anio_vintage(c) == anio]
+            if propias:
+                g = dict(g, canciones=propias)
         # el nombre completo manda (distingue temporadas); el nombre sin marca de temporada vale algo menos
         p = max((max(_sim(anime, x), _sim(normalizar_nombre(anime), x), *(_sim(o, x) for o in oficiales),
-                     0.0 if n else 0.85 * _sim(base, x)) for x in g["nombres"]), default=0.0)
+                     0.0 if (n and not g["por_anio"]) else 0.85 * _sim(base, x)) for x in g["nombres"]), default=0.0)
+        if anio and g["anio"] and abs(g["anio"] - anio) <= 1:
+            p += 0.15  # misma época que la temporada resuelta: desempata entre fichas parecidas
         if p >= 0.55 and any(_video_anisong(c) for c in g["canciones"]) and (mejor is None or p > mejor[0]):
             mejor = (p, g)
     if not mejor:
@@ -1113,7 +1139,7 @@ def temas_de_anisongdb(canciones: list, anime: str, info=None):
         actual = elegidas.get((tipo, num))
         if actual is None or rango < actual[0]:
             elegidas[(tipo, num)] = (rango, c, titulo)
-    salida = {"anime": g["nombres"][0] if g["nombres"] else anime, "parecido": p, "openings": [], "endings": []}
+    salida = {"anime": g["nombres"][0] if g["nombres"] else anime, "parecido": min(p, 1.0), "openings": [], "endings": []}
     for (tipo, num), (_, c, titulo) in elegidas.items():
         salida["openings" if tipo == "OP" else "endings"].append(
             {"titulo": titulo, "artista": str(c.get("songArtist") or "").strip(), "url": _video_anisong(c), "limpio": True, "numero": num})
