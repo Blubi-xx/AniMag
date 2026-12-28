@@ -1,14 +1,16 @@
-"""Rellena el mal_id de las entradas existentes de animag.db (necesario para sincronizar con MyAnimeList).
+"""Rellena el mal_id de las entradas existentes de animag.db (necesario para sincronizar con MyAnimeList) y, con --reparar,
+deshace las Obras sueltas que una sincronización anterior creó por cada temporada de MAL.
 
-Orden de resolución para cada entrada sin mal_id:
-  1. Su lista de MAL (si hay sesión): coincidencia exacta de título (incluidos títulos alternativos).
-  2. AniList (`idMal`), con la misma lógica de temporadas que usa AniMag (T-2, Parte 2…).
-  3. Búsqueda directa en MAL (solo con sesión): se acepta un título casi idéntico.
+Para cada temporada de AniMag sin mal_id (en una Obra o suelta):
+  1. Se cruza con TU LISTA de MAL (necesita sesión): título normalizado (T-2 ≈ 2nd Season ≈ II, Parte 2 ≈ Part 2) contra el título,
+     el inglés, el japonés y los sinónimos que devuelve MAL; el año de estreno desempata.
+  2. Si no sale, AniList (`idMal`) y, con sesión, búsqueda directa en MAL (se acepta un título casi idéntico).
 Antes de guardar se hace una copia animag.db.bak-FECHA. Con --simular no se escribe nada.
 
-Uso:  python vincular_mal.py --simular
-      python vincular_mal.py
-      python vincular_mal.py --solo anime --db /ruta/animag.db
+Uso:  python vincular_mal.py --reparar --simular     (ver qué obras sueltas se fusionarían)
+      python vincular_mal.py --reparar               (fusionarlas y vincular el resto)
+      python vincular_mal.py --simular / python vincular_mal.py
+      opciones: --solo anime|manga|ambos  --db /ruta/animag.db  --desde AAAA-MM-DD (solo obras creadas desde esa fecha al reparar)
 """
 import argparse
 import asyncio
@@ -40,35 +42,40 @@ async def _principal(args):
     total = vinculados = 0
     async with ms.cliente_http(15.0, 10.0) as client:
         for tipo in tipos:
+            entradas = []
+            if sesion:
+                try:
+                    entradas = await mal.lista_mal(client, tipo)
+                    print(f"[{tipo}] lista de MAL leída ({len(entradas)} entradas).")
+                except mal.MalError as ex:
+                    print(f"[{tipo}] no se pudo leer tu lista de MAL: {ex}")
+            nodos = {int(e["node"]["id"]): e["node"] for e in entradas if (e.get("node") or {}).get("id")}
+            if args.reparar:
+                informe = mal.reparar_obras_sueltas(tipo, nodos, args.simular, args.desde)
+                for linea in informe:
+                    print("  " + linea)
+                print(f"[{tipo}] obras sueltas reparadas: {len(informe)}")
             items = [i for i in db.elementos_para_mal(tipo) if not i.get("mal_id")]
             if not items:
                 print(f"[{tipo}] todo vinculado.")
                 continue
-            indice = {}
-            if sesion:
-                try:
-                    for e in await mal.lista_mal(client, tipo):
-                        nodo = e.get("node") or {}
-                        for n in mal._nombres_mal(nodo):
-                            indice.setdefault(mal._clave(n), set()).add(nodo["id"])
-                    print(f"[{tipo}] lista de MAL leída ({len(indice)} títulos).")
-                except mal.MalError as ex:
-                    print(f"[{tipo}] no se pudo leer tu lista de MAL: {ex}")
+            total += len(items)
+            usados = {int(i["mal_id"]) for i in db.elementos_para_mal(tipo) if i.get("mal_id")}
+            emparejadas = mal.emparejar(tipo, entradas, items) if entradas else {}
+            por_item = {id(it): (mid, "tu lista de MAL") for mid, it in emparejadas.items()}
             for i, it in enumerate(items, 1):
-                total += 1
-                nombre = it["nombre"]
-                mid, via = None, ""
-                ids = indice.get(mal._clave(nombre)) or (indice.get(mal._clave(it["obra_nombre"])) if it["clase"] == "obra" else None)
-                if ids and len(ids) == 1:
-                    mid, via = next(iter(ids)), "tu lista de MAL"
+                mid, via = por_item.get(id(it), (None, ""))
                 if not mid:
-                    mid = await mal.resolver_mal_id(client, tipo, nombre, con_sesion=sesion)
+                    mid = await mal.resolver_mal_id(client, tipo, it["nombre"], con_sesion=sesion)
+                    if mid and int(mid) in usados | {m for m, _ in por_item.values()}:
+                        mid = None  # ya pertenece a otra entrada de AniMag
                     via = "AniList/MAL" if mid else ""
                 if mid:
                     vinculados += 1
+                    usados.add(int(mid))
                     if not args.simular:
                         db.fijar_mal_id(it["clase"], it["id"], mid)
-                print(f"  [{i}/{len(items)}] {nombre} → {mid or 'sin coincidencia'}{f'  ({via})' if mid else ''}")
+                print(f"  [{i}/{len(items)}] {it['nombre']} → {mid or 'sin coincidencia'}{f'  ({via})' if mid else ''}")
     print(f"\nVinculadas {vinculados} de {total} entradas sin mal_id{' (simulación: no se guardó nada)' if args.simular else ''}.")
 
 
@@ -76,5 +83,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Rellena el mal_id de las entradas de AniMag.")
     ap.add_argument("--simular", action="store_true", help="no guarda nada, solo muestra lo que haría")
     ap.add_argument("--solo", choices=["anime", "manga", "ambos"], default="ambos")
+    ap.add_argument("--reparar", action="store_true", help="fusiona las Obras sueltas creadas por una importación anterior de MAL")
+    ap.add_argument("--desde", help="con --reparar: solo obras creadas desde esa fecha (AAAA-MM-DD)")
     ap.add_argument("--db", help="ruta de animag.db (por defecto la del backend)")
     asyncio.run(_principal(ap.parse_args()))

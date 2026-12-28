@@ -397,16 +397,162 @@ async def vincular_temporada_nueva(temporada_id: str):
         print(f"[MAL aviso] mal_id de «{temporada_id}»: {type(e).__name__}: {e}")
 
 
-# ---------------------------------------------------------------- emparejar listas
-def _indices(items: list):
-    por_id, por_nombre = {}, {}
-    for it in items:
-        if it.get("mal_id"):
-            por_id[int(it["mal_id"])] = it
-        for n in {_clave(it.get("nombre")), _clave(it.get("obra_nombre")) if it["clase"] == "obra" else ""}:
-            if n:
-                por_nombre.setdefault(n, []).append(it)
-    return por_id, por_nombre
+# ---------------------------------------------------------------- análisis de títulos y emparejamiento
+# En AniMag una Obra agrupa la franquicia («Re:Zero») y cada temporada/película es una entrada («Re:Zero T-4»); MAL devuelve cada
+# temporada suelta con su título oficial. Para unirlas se reduce cada título a (palabras de la franquicia, temporada, parte).
+_RE_ROMANO_SUELTO = re.compile(r"(?<![\w'])(II|III|IV|V|VI|VII|VIII)(?![\w'])")
+_RE_FINAL = re.compile(r"\bfinal\s+season\b|\btemporada\s+final\b", re.I)
+_RE_DIGITO_FINAL = re.compile(r"[^\d\s]\s*([2-9])\s*$")
+_ROMANO_N = {"II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8}
+
+
+def analizar(titulo: str) -> dict:
+    """«Mushoku Tensei III: Isekai Ittara Honki Dasu Part 2» → {'tokens': [mushoku, tensei], 'n': 3, 'parte': 2, 'marcado': True}.
+    «Re:Zero T-4» y «Re:Zero kara Hajimeru Isekai Seikatsu 4th Season» dan los dos n=4 y comparten las palabras «re zero»."""
+    import musica_service as ms
+    t = re.sub(r"\([^)]*\)", " ", str(titulo or ""))
+    cortes, n = [], None
+    for patron in (ms._RE_SEASON, ms._RE_T):
+        for m in patron.finditer(t):
+            v = int(next(g for g in m.groups() if g))
+            if v > 1:
+                cortes.append(m.start())
+                n = n or v
+    for m in _RE_ROMANO_SUELTO.finditer(t):
+        if m.start() > 0:  # «V» o «II» al principio son parte del título
+            cortes.append(m.start())
+            n = n or _ROMANO_N[m.group(1)]
+    for m in ms._RE_PART.finditer(t):
+        cortes.append(m.start())
+    for m in re.finditer(r"\b\d(?:st|nd|rd|th)\s+cour\b", t, re.I):
+        cortes.append(m.start())
+    final = bool(_RE_FINAL.search(t))
+    if final:
+        cortes.append(_RE_FINAL.search(t).start())
+    m = _RE_DIGITO_FINAL.search(t.strip())
+    if m and n is None and not final and not cortes:  # «Part 2» o «Cour 2» al final no son una temporada
+        n = int(m.group(1))
+        cortes.append(m.start(1))
+    corte = min([c for c in cortes if c > 0], default=None)
+    base = t[:corte] if corte else ms._RE_TEMPORADA.sub(" ", t)
+    return {"base_txt": re.sub(r"\s+", " ", base).strip(), "full": _clave(t), "tokens": ms._tokens_clave(base), "n": n or 1, "parte": ms.numero_parte(t),
+            "marcado": bool(n) or bool(ms.numero_parte(t)), "final": final}
+
+
+def _anio(x):
+    m = re.search(r"(?<!\d)(19|20)\d{2}(?!\d)", str(x or ""))
+    return int(m.group()) if m else None
+
+
+def _subconjunto(a: list, b: list) -> bool:
+    return bool(a) and set(a) <= set(b)
+
+
+def _puntuar(analisis_item: list, analisis_mal: list, anio_item, anio_mal, permitir_amplio: bool) -> int:
+    """0 = no coincide; 4 título idéntico; 3 misma franquicia, temporada y parte; 2 / 1 la franquicia de uno contiene la del otro
+    (con marca de temporada explícita = 2; sin ella = 1, y entonces el año de estreno tiene que cuadrar)."""
+    mejor = 0
+    for a in analisis_item:
+        for b in analisis_mal:
+            if a["full"] and a["full"] == b["full"]:
+                return 4
+            if not permitir_amplio or a["final"] or b["final"] or (a["n"], a["parte"]) != (b["n"], b["parte"]):
+                continue
+            if a["tokens"] and a["tokens"] == b["tokens"]:
+                mejor = max(mejor, 3)
+            elif _subconjunto(a["tokens"], b["tokens"]) or _subconjunto(b["tokens"], a["tokens"]):
+                if anio_item and anio_mal and abs(anio_item - anio_mal) > 1:
+                    continue
+                if a["marcado"] or b["marcado"]:
+                    mejor = max(mejor, 2)
+                elif anio_item and anio_mal:
+                    mejor = max(mejor, 1)
+    return mejor
+
+
+def _analisis_item(it: dict) -> list:
+    nombres = [it.get("nombre")]
+    if it["clase"] == "temporada" and it.get("obra_nombre") and not analizar(it.get("nombre"))["tokens"]:
+        nombres.append(f"{it['obra_nombre']} {it.get('nombre') or ''}")  # «Temporada 2» suelta: se le antepone la franquicia
+    return [analizar(x) for x in nombres if x]
+
+
+def _tipo_ancho(tipo: str, nodo: dict) -> bool:
+    """El emparejamiento «aproximado» solo vale para series (en anime: TV/ONA); películas, OVAs y especiales solo por título idéntico."""
+    return tipo == "manga" or nodo.get("media_type") in (None, "tv", "ona")
+
+
+def emparejar(tipo: str, entradas: list, items: list) -> dict:
+    """{mal_id: item} para las entradas de la lista de MAL que corresponden a una temporada (u obra sin temporadas) ya existente
+    en AniMag sin mal_id. Asignación uno a uno: gana siempre el mejor parecido."""
+    libres = [it for it in items if not it.get("mal_id")]
+    ya = {int(it["mal_id"]) for it in items if it.get("mal_id")}
+    analisis = {id(it): _analisis_item(it) for it in libres}
+    pares = []
+    for e in entradas:
+        nodo = e.get("node") or {}
+        if not nodo.get("id") or int(nodo["id"]) in ya:
+            continue
+        am = [analizar(x) for x in _nombres_mal(nodo)]
+        anio_mal = _anio(nodo.get("start_date"))
+        for it in libres:
+            p = _puntuar(analisis[id(it)], am, _anio(it.get("anio")), anio_mal, _tipo_ancho(tipo, nodo))
+            if p:
+                pares.append((p, int(nodo["id"]), it))
+    pares.sort(key=lambda x: -x[0])
+    res, usados = {}, set()
+    for p, mid, it in pares:
+        if mid in res or id(it) in usados:
+            continue
+        res[mid] = it
+        usados.add(id(it))
+    return res
+
+
+def _indice_obras(tipo: str) -> list:
+    """Obras de AniMag con las palabras de su franquicia (de su nombre y del de cada una de sus temporadas)."""
+    indice = []
+    for o in db.obtener_obras(tipo):
+        juegos = {tuple(analizar(o["nombre"])["tokens"])}
+        for t in o["temporadas"]:
+            juegos.add(tuple(analizar(t.get("nombre"))["tokens"]))
+        indice.append({"id": o["id"], "nombre": o["nombre"], "juegos": [j for j in juegos if sum(len(w) for w in j) >= 5]})
+    return indice
+
+
+def buscar_obra_padre(indice: list, nodo: dict):
+    """Obra existente de la que esta entrada de MAL es una temporada/película más: las palabras de la franquicia de la obra
+    (en orden) abren alguno de los títulos de MAL. Gana la franquicia más larga; si dos obras empatan no se adivina."""
+    candidatos = [analizar(x)["tokens"] for x in _nombres_mal(nodo)]
+    mejor, largo, empate = None, 0, False
+    for o in indice:
+        for j in o["juegos"]:
+            if any(c[:len(j)] == list(j) for c in candidatos if len(c) >= len(j)):
+                if len(j) > largo:
+                    mejor, largo, empate = o, len(j), False
+                elif len(j) == largo and mejor and mejor["id"] != o["id"]:
+                    empate = True
+    return None if empate else mejor
+
+
+def _titulo_principal(nodo: dict) -> str:
+    return (nodo.get("alternative_titles") or {}).get("en") or nodo.get("title") or f"MAL {nodo.get('id')}"
+
+
+def _nombre_base(titulo: str) -> str:
+    """Título sin la marca de temporada: «Foo 2nd Season» → «Foo»."""
+    return re.sub(r"[\s:\-–—]+$", "", analizar(titulo)["base_txt"]).strip() or titulo
+
+
+def nombre_temporada(obra_nombre: str, nodo: dict) -> str:
+    """Nombre de la entrada nueva con la convención de AniMag: «Re:Zero T-4», «Made in Abyss Parte 2»; películas, OVAs y temporadas con
+    subtítulo conservan su título."""
+    a = analizar(_titulo_principal(nodo))
+    if a["n"] > 1:
+        return f"{obra_nombre} T-{a['n']}" + (f" Parte {a['parte']}" if a["parte"] else "")
+    if a["parte"] and not a["final"]:
+        return f"{obra_nombre} Parte {a['parte']}"
+    return _titulo_principal(nodo)
 
 
 def _total_mal(tipo: str, nodo: dict) -> int:
@@ -434,42 +580,54 @@ async def _descargar_portada(client, url: str, uploads: Path, optimizar):
 
 # ---------------------------------------------------------------- sincronización
 async def sincronizar(client, tipos: list, uploads: Path, optimizar_portada, avance=None, simular: bool = False) -> dict:
-    """MAL ⇄ AniMag para `tipos` (['anime'], ['manga'] o ambos). Devuelve {'actualizados_mal', 'actualizados_animag', 'nuevos', 'errores', 'detalle'}.
-    Nunca se envía puntuación ni nada privado; al crear entradas desde MAL los campos privados quedan vacíos."""
+    """MAL ⇄ AniMag para `tipos` (['anime'], ['manga'] o ambos). Devuelve {'actualizados_mal', 'actualizados_animag', 'nuevos', 'vinculados', 'errores', 'detalle'}.
+    Cada entrada de MAL se resuelve así: 1) por mal_id; 2) por título contra TODAS las temporadas de AniMag (T-2 ≈ 2nd Season, Parte 2 ≈ Part 2,
+    títulos en inglés, japonés y sinónimos) y se le asigna su mal_id; 3) si es nueva pero su franquicia ya existe, entra como una temporada más
+    de esa Obra; 4) solo si la franquicia es nueva se crea una Obra. Nunca se envía puntuación ni nada privado."""
     avance = avance or (lambda *_: None)
-    res = {"actualizados_mal": 0, "actualizados_animag": 0, "nuevos": 0, "sin_cambios": 0, "errores": 0, "detalle": []}
+    res = {"actualizados_mal": 0, "actualizados_animag": 0, "nuevos": 0, "vinculados": 0, "sin_cambios": 0, "errores": 0, "detalle": []}
     await token_valido(client)  # falla pronto si no hay sesión
     for tipo in tipos:
         avance(f"Leyendo tu lista de {tipo} en MAL…")
         entradas = await lista_mal(client, tipo, lambda n, t=tipo: avance(f"Leyendo tu lista de {t} en MAL… ({n})"))
         items = db.elementos_para_mal(tipo)
-        por_id, por_nombre = _indices(items)
-        vistos_local = set()
-        for i, e in enumerate(entradas, 1):
-            nodo, ls = e.get("node") or {}, e.get("list_status") or {}
-            mid = nodo.get("id")
-            if not mid:
+        por_id = {int(it["mal_id"]): it for it in items if it.get("mal_id")}
+        for mid, it in emparejar(tipo, entradas, items).items():  # vinculación por título
+            por_id[mid] = it
+            res["vinculados"] += 1
+            res["detalle"].append(f"Vinculado: {it['nombre']} ↔ MAL {mid}")
+            if not simular:
+                db.fijar_mal_id(it["clase"], it["id"], mid)
+            it["mal_id"] = mid
+        indice = _indice_obras(tipo)
+        # las que no existen: primero las temporadas 1 / sin marca, para que sus secuelas encuentren ya la Obra creada
+        nuevas, resto = [], []
+        for e in entradas:
+            nodo = (e.get("node") or {})
+            if not nodo.get("id"):
                 continue
-            avance(f"Sincronizando {tipo}: {i}/{len(entradas)}")
-            item = por_id.get(int(mid))
-            if not item:  # sin vincular: coincidencia exacta de título entre los que aún no tienen mal_id
-                for n in (_clave(x) for x in _nombres_mal(nodo)):
-                    cand = [c for c in por_nombre.get(n, []) if not c.get("mal_id") and id(c) not in vistos_local]
-                    if len(cand) == 1:
-                        item = cand[0]
-                        break
-                if item and not simular:
-                    db.fijar_mal_id(item["clase"], item["id"], mid)
-                if item:
-                    item["mal_id"] = mid
+            (resto if int(nodo["id"]) in por_id else nuevas).append(e)
+        def orden_nueva(e):
+            a = analizar(_titulo_principal(e["node"]))
+            return (a["n"], a["parte"] or 0)
+        nuevas.sort(key=orden_nueva)
+        total = len(entradas)
+        for i, e in enumerate(resto + nuevas, 1):
+            nodo, ls = e.get("node") or {}, e.get("list_status") or {}
+            mid = int(nodo["id"])
+            avance(f"Sincronizando {tipo}: {i}/{total}")
+            item = por_id.get(mid)
             try:
                 if not item:
                     res["nuevos"] += 1
-                    res["detalle"].append(f"Nuevo: {nodo.get('title')}")
+                    padre = buscar_obra_padre(indice, nodo)
+                    res["detalle"].append(f"Nuevo: {nodo.get('title')}" + (f" → dentro de «{padre['nombre']}»" if padre else ""))
                     if not simular:
-                        await _crear_nuevo(client, tipo, nodo, ls, uploads, optimizar_portada)
+                        obra_id, nombre_obra = await _crear_nuevo(client, tipo, nodo, ls, uploads, optimizar_portada, padre)
+                        if not padre:  # la franquicia nueva ya puede recibir sus secuelas
+                            indice.append({"id": obra_id, "nombre": nombre_obra,
+                                           "juegos": [tuple(analizar(nombre_obra)["tokens"])] if sum(len(w) for w in analizar(nombre_obra)["tokens"]) >= 5 else []})
                     continue
-                vistos_local.add(id(item))
                 ls = {**ls, "_total": _total_mal(tipo, nodo)}
                 accion, datos = decidir(tipo, item, ls)
                 if accion == "pull":
@@ -510,11 +668,12 @@ async def sincronizar(client, tipos: list, uploads: Path, optimizar_portada, ava
                 res["errores"] += 1
                 print(f"[MAL aviso] «{item['nombre']}»: {type(ex).__name__}: {ex}")
     if not simular:
-        db.guardar_ajuste("mal_ultima_sync", {"fecha": datetime.utcnow().isoformat(), **{k: res[k] for k in ("actualizados_mal", "actualizados_animag", "nuevos", "errores")}})
+        db.guardar_ajuste("mal_ultima_sync", {"fecha": datetime.utcnow().isoformat(), **{k: res[k] for k in ("actualizados_mal", "actualizados_animag", "nuevos", "vinculados", "errores")}})
     return res
 
 
-async def _crear_nuevo(client, tipo: str, nodo: dict, ls: dict, uploads: Path, optimizar):
+async def _crear_nuevo(client, tipo: str, nodo: dict, ls: dict, uploads: Path, optimizar, padre=None):
+    """Crea la entrada que MAL tiene y AniMag no, con todo lo privado vacío. → (id de la obra, nombre de la obra)."""
     estado = _MAL_A_PROGRESO[tipo].get(ls.get("status"), "Pendiente")
     f_mal = _fecha(ls.get("updated_at"))
     datos = {"tipo": _TIPO_MAL.get(nodo.get("media_type"), ""), "estado_emision": _EMISION_MAL.get(nodo.get("status"), ""),
@@ -530,5 +689,81 @@ async def _crear_nuevo(client, tipo: str, nodo: dict, ls: dict, uploads: Path, o
         datos["episodios_vistos"] = int(ls.get("num_chapters_read") or 0)
     pic = nodo.get("main_picture") or {}
     datos["portada"] = await _descargar_portada(client, pic.get("large") or pic.get("medium") or "", uploads, optimizar)
-    db.crear_desde_mal(tipo, nodo.get("title") or f"MAL {nodo.get('id')}", estado, nodo.get("id"),
-                       datos, _iso_utc(f_mal) if f_mal else None)
+    fecha = _iso_utc(f_mal) if f_mal else None
+    if padre:
+        nombre = nombre_temporada(padre["nombre"], nodo)
+        _, obra_id = db.crear_desde_mal(tipo, nombre, estado, nodo.get("id"), datos, fecha, obra_id=padre["id"])
+        return obra_id, padre["nombre"]
+    a = analizar(_titulo_principal(nodo))
+    nombre_obra = _nombre_base(_titulo_principal(nodo)) if (a["n"] > 1 or a["parte"]) else _titulo_principal(nodo)
+    _, obra_id = db.crear_desde_mal(tipo, nombre_temporada(nombre_obra, nodo), estado, nodo.get("id"), datos, fecha, nombre_obra=nombre_obra)
+    return obra_id, nombre_obra
+
+
+# ---------------------------------------------------------------- reparación de obras sueltas creadas por una importación anterior
+def _sin_datos_privados(t: dict) -> bool:
+    """Entrada que solo tiene lo que trae MAL: sin puntuación, notas, personajes, plataformas ni porcentajes emocionales."""
+    atributos = t.get("atributos") or {}
+    return (not float(t.get("estrellas") or 0) and not (t.get("momentos") or "").strip() and not t.get("personajes")
+            and not t.get("plataformas") and not any(atributos.values()))
+
+
+def reparar_obras_sueltas(tipo: str, nodos: dict, simular: bool = False, desde=None) -> list:
+    """Deshace las Obras sueltas que una sincronización anterior creó por cada temporada de MAL. Se consideran sueltas las Obras con UNA sola
+    entrada, con mal_id y sin datos privados (opcionalmente creadas desde `desde`, 'AAAA-MM-DD'). Cada una:
+      a) si coincide con una temporada que ya tenías (T-2 ≈ 2nd Season…): esa temporada recibe el mal_id y la suelta se elimina;
+      b) si su franquicia ya existe: pasa a ser una entrada más de esa Obra (con el nombre «Obra T-n» / «Obra Parte n») y la suelta se elimina;
+      c) si no, se deja como está.
+    `nodos`: {mal_id: nodo de la lista de MAL} para disponer de títulos en inglés y sinónimos (sin él, solo se usa el nombre guardado)."""
+    obras = db.obtener_obras(tipo)
+    sueltas = [o for o in obras if len(o["temporadas"]) == 1 and o["temporadas"][0].get("mal_id") and _sin_datos_privados(o["temporadas"][0])
+               and (not desde or (o.get("creado_en") or "") >= desde)]
+    ids_sueltas = {o["id"] for o in sueltas}
+    informe = []
+
+    def nodo_de(o):
+        t = o["temporadas"][0]
+        return nodos.get(int(t["mal_id"])) or {"id": t["mal_id"], "title": t.get("nombre") or o["nombre"]}
+
+    # (a) contra las temporadas de las demás obras que aún no tienen mal_id
+    otras = [it for it in db.elementos_para_mal(tipo) if it["obra_id"] not in ids_sueltas and not it.get("mal_id")]
+    ocupadas, hechas = set(), set()
+    pares = []
+    for o in sueltas:
+        nodo = nodo_de(o)
+        am = [analizar(x) for x in _nombres_mal(nodo)]
+        for it in otras:
+            p = _puntuar(_analisis_item(it), am, _anio(it.get("anio")), _anio(nodo.get("start_date") or o["temporadas"][0].get("anio_publicacion")), _tipo_ancho(tipo, nodo))
+            if p:
+                pares.append((p, o, it))
+    pares.sort(key=lambda x: -x[0])
+    for p, o, it in pares:
+        if o["id"] in hechas or id(it) in ocupadas:
+            continue
+        hechas.add(o["id"])
+        ocupadas.add(id(it))
+        t = o["temporadas"][0]
+        informe.append(f"Duplicada: «{o['nombre']}» = «{it['nombre']}» (se le asigna MAL {t['mal_id']} y se elimina la suelta)")
+        if not simular:
+            db.fijar_mal_id(it["clase"], it["id"], t["mal_id"])
+            db.eliminar_temporada(t["id"])
+            db.eliminar_obra(o["id"])
+    # (b) las que quedan: a su Obra padre (primero las secuelas, para que la temporada 1 suelta no se trague a la 2 ni al revés)
+    restantes = [o for o in sueltas if o["id"] not in hechas]
+    restantes.sort(key=lambda o: tuple(-x for x in (lambda a: (a["n"], a["parte"] or 0))(analizar(_titulo_principal(nodo_de(o))))))
+    indice = [x for x in _indice_obras(tipo) if x["id"] not in hechas]
+    for o in restantes:
+        resto = [x for x in indice if x["id"] != o["id"]]
+        nodo = nodo_de(o)
+        padre = buscar_obra_padre(resto, nodo)
+        if not padre:
+            continue
+        t = o["temporadas"][0]
+        nombre = nombre_temporada(padre["nombre"], nodo)
+        informe.append(f"Agrupada: «{o['nombre']}» → «{nombre}» dentro de «{padre['nombre']}»")
+        if not simular:
+            db.mover_temporada(o["id"], t["id"], padre["id"])
+            db.renombrar_temporada(t["id"], nombre)
+            db.eliminar_obra(o["id"])
+        indice = resto  # la suelta ya no existe como Obra
+    return informe

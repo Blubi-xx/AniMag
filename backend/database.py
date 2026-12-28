@@ -404,6 +404,12 @@ def _guardar_temporada(conn, obra_id, datos, conservar_fecha=False):
     return _fila_a_temporada(fila)
 
 
+def renombrar_temporada(temporada_id, nombre):
+    """Cambia solo el nombre de una entrada (no toca fechas ni progreso)."""
+    with get_connection() as conn:
+        conn.execute("UPDATE temporadas SET nombre = ? WHERE id = ?", (nombre, temporada_id))
+
+
 def eliminar_temporada(temporada_id):
     with get_connection() as conn:
         conn.execute("DELETE FROM temporadas WHERE id = ?", (temporada_id,))
@@ -463,20 +469,21 @@ def elementos_para_mal(tipo_obra):
         items = []
         for t in conn.execute(
             "SELECT t.id, t.obra_id, t.nombre, t.progreso, t.episodios, t.episodios_vistos, t.tomos, t.tomos_leidos, "
-            "t.mal_id, t.actualizado_en, o.nombre AS obra_nombre FROM temporadas t JOIN obras o ON o.id = t.obra_id "
+            "t.mal_id, t.actualizado_en, t.anio_publicacion, o.nombre AS obra_nombre FROM temporadas t JOIN obras o ON o.id = t.obra_id "
             "WHERE o.tipo_obra = ? ORDER BY o.orden ASC, o.creado_en ASC, t.rowid ASC", (tipo_obra,)
         ).fetchall():
             items.append({"clase": "temporada", "id": t["id"], "obra_id": t["obra_id"], "nombre": t["nombre"] or t["obra_nombre"],
                           "obra_nombre": t["obra_nombre"], "progreso": t["progreso"], "episodios": t["episodios"],
                           "episodios_vistos": int(t["episodios_vistos"] or 0), "tomos": t["tomos"],
-                          "tomos_leidos": int(t["tomos_leidos"] or 0), "mal_id": t["mal_id"], "actualizado_en": t["actualizado_en"] or ""})
+                          "tomos_leidos": int(t["tomos_leidos"] or 0), "mal_id": t["mal_id"], "actualizado_en": t["actualizado_en"] or "",
+                          "anio": t["anio_publicacion"] or ""})
         for o in conn.execute(
             "SELECT id, nombre, progreso_base, mal_id, creado_en FROM obras WHERE tipo_obra = ? "
             "AND id NOT IN (SELECT obra_id FROM temporadas) ORDER BY orden ASC", (tipo_obra,)
         ).fetchall():
             items.append({"clase": "obra", "id": o["id"], "obra_id": o["id"], "nombre": o["nombre"], "obra_nombre": o["nombre"],
                           "progreso": o["progreso_base"], "episodios": "", "episodios_vistos": 0, "tomos": "", "tomos_leidos": 0,
-                          "mal_id": o["mal_id"], "actualizado_en": o["creado_en"] or ""})
+                          "mal_id": o["mal_id"], "actualizado_en": o["creado_en"] or "", "anio": ""})
         return items
 
 
@@ -513,16 +520,20 @@ def aplicar_estado_mal(clase, item_id, progreso, vistos=None, tomos_leidos=None,
         )
 
 
-def crear_desde_mal(tipo_obra, nombre, progreso, mal_id, datos=None, fecha=None):
-    """Entrada que existe en MAL y no en AniMag: se crea con todos los campos privados vacíos. → id de la temporada."""
+def crear_desde_mal(tipo_obra, nombre, progreso, mal_id, datos=None, fecha=None, obra_id=None, nombre_obra=None):
+    """Entrada que existe en MAL y no en AniMag: se crea con todos los campos privados vacíos. → id de la temporada.
+    Con `obra_id` entra como una temporada más de esa obra (franquicia ya existente); si no, se crea una obra nueva llamada `nombre_obra`
+    (por defecto, `nombre`)."""
     datos = {k: v for k, v in (datos or {}).items() if v not in (None, "")}
     fecha = fecha or datetime.utcnow().isoformat()
     with get_connection() as conn:
-        obra = conn.execute("SELECT id FROM obras WHERE tipo_obra = ? AND LOWER(nombre) = LOWER(?)", (tipo_obra, nombre)).fetchone()
-        obra_id = obra["id"] if obra else _guardar_obra(conn, {"tipo_obra": tipo_obra, "nombre": nombre, "progreso_base": progreso})
+        if not obra_id:
+            nombre_obra = nombre_obra or nombre
+            obra = conn.execute("SELECT id FROM obras WHERE tipo_obra = ? AND LOWER(nombre) = LOWER(?)", (tipo_obra, nombre_obra)).fetchone()
+            obra_id = obra["id"] if obra else _guardar_obra(conn, {"tipo_obra": tipo_obra, "nombre": nombre_obra, "progreso_base": progreso})
         t = _guardar_temporada(conn, obra_id, {**datos, "nombre": nombre, "progreso": progreso, "mal_id": mal_id,
                                                "actualizado_en": fecha}, conservar_fecha=True)
-        return t["id"]
+        return t["id"], obra_id
 
 
 def temporadas_en_emision():
