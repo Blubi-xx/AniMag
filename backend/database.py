@@ -325,6 +325,14 @@ def _guardar_temporada(conn, obra_id, datos, conservar_fecha=False):
     else:
         d = datos
 
+    mal_id = int(d["mal_id"]) if str(d.get("mal_id") or "").isdigit() and int(d["mal_id"]) > 0 else None  # 0 / vacío = sin vínculo
+    if mal_id and not conservar_fecha:  # un mismo ID de MAL no puede estar en dos entradas del mismo tipo: la sincronización las confundiría
+        otra = conn.execute(
+            "SELECT t.nombre, o.nombre AS obra FROM temporadas t JOIN obras o ON o.id = t.obra_id "
+            "WHERE t.mal_id = ? AND t.id != ? AND o.tipo_obra = (SELECT tipo_obra FROM obras WHERE id = ?)",
+            (mal_id, temp_id or "", obra_id)).fetchone()
+        if otra:
+            raise ValueError(f"El MAL ID {mal_id} ya está asignado a «{otra['nombre'] or otra['obra']}».")
     ahora = datetime.utcnow().isoformat()
     progreso_nuevo = d.get("progreso", "Pendiente")
     if progreso_nuevo != "Completado":
@@ -369,7 +377,7 @@ def _guardar_temporada(conn, obra_id, datos, conservar_fecha=False):
         int(d.get("tomos_leidos", 0) or 0),
         json.dumps(_limpiar_temas_extra(d.get("temas_extra"), d.get("openings"), d.get("endings")), ensure_ascii=False),
         completado_en,
-        int(d["mal_id"]) if str(d.get("mal_id") or "").isdigit() else None,
+        mal_id,
     )
 
     if previa:

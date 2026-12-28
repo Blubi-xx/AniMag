@@ -259,6 +259,12 @@
                 <input class="input" id="fecha_inicio_emision" name="fecha_inicio_emision" type="date" value="${esc(d.fecha_inicio_emision)}"></div>`
               : `<div class="field"><label for="anio_publicacion">Año de publicación</label>
                 <input class="input" id="anio_publicacion" name="anio_publicacion" type="number" min="1900" max="2100" value="${esc(anioPublicacion(d))}"></div>`}
+              <div class="field"><label for="mal_id">MAL ID <span class="suave">(opcional)</span></label>
+                <div style="display:flex;gap:8px;align-items:center">
+                  <input class="input" id="mal_id" name="mal_id" type="number" min="1" step="1" inputmode="numeric" placeholder="p. ej. 52991" value="${esc(d.mal_id || '')}">
+                  <a id="enlaceMal" class="btn ghost" target="_blank" rel="noopener noreferrer" ${d.mal_id ? '' : 'hidden'}
+                    href="https://myanimelist.net/${esAnime ? 'anime' : 'manga'}/${esc(d.mal_id || '')}">Abrir en MAL ↗</a>
+                </div></div>
               <div class="field ancho"><label for="sinopsis">Sinopsis</label><textarea class="textarea" id="sinopsis" name="sinopsis">${esc(d.sinopsis)}</textarea></div>
               ${LISTAS_INFO.map(listaEdicion).join('')}
             </div>
@@ -487,6 +493,13 @@
         pintarLista(k);
       }
     });
+    // el enlace a MyAnimeList sigue lo que se escribe en el campo
+    $('#mal_id').oninput = (e) => {
+      const id = Math.floor(Number(e.target.value));
+      const enlace = $('#enlaceMal');
+      enlace.hidden = !(id > 0);
+      if (id > 0) enlace.href = `https://myanimelist.net/${esAnime ? 'anime' : 'manga'}/${id}`;
+    };
     $('#cancelar').onclick = () => { if (temp) verFicha(); else location.href = urlTemporadas(); };
 
     form.onsubmit = async (e) => {
@@ -510,6 +523,10 @@
       };
       ['nombre', 'creador', 'estudio', 'genero', 'tipo', 'episodios', 'estado_emision', 'sinopsis', 'progreso', 'momentos']
         .forEach((n) => { datos[n] = v(n); });
+      // 0 = borrar el vínculo (el servidor ignora los null); un ID válido evita que la sincronización duplique la entrada
+      const malId = Math.floor(Number(v('mal_id')));
+      if (v('mal_id') && !(malId > 0)) return aviso('MAL ID: escribe un número entero positivo o déjalo vacío.', true);
+      datos.mal_id = v('mal_id') ? malId : 0;
       if (esAnime) datos.duracion = v('duracion');
       else { datos.editorial_espana = v('editorial_espana'); datos.tomos = v('tomos'); }
       if (esAnime) {
