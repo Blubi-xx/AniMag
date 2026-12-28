@@ -542,6 +542,29 @@ def _tipo_anisong(c: dict):
     return tipo, (int(m.group(2)) if m.group(2) else None)
 
 
+_PALABRAS_VACIAS = {"the", "a", "an", "of", "and", "no", "to", "wa", "ga", "na", "ni", "wo", "de", "la", "el", "los", "las", "x", "in", "on"}
+
+
+def _tokens_clave(texto: str) -> list:
+    """Palabras principales de un título (sin artículos ni partículas): «Fate/Zero» → [fate, zero]."""
+    return [t for t in _norm(texto).split() if t not in _PALABRAS_VACIAS]
+
+
+def _comparte_franquicia(nombres: list, bases: list) -> bool:
+    """¿Alguno de los nombres contiene TODAS las palabras principales de alguno de los títulos base? Una sola palabra suelta
+    («Zero» en «The Familiar of Zero F») no basta. Una palabra cuenta si aparece entera o pegada («Kessen-hen» ≈ «kessenhen»)."""
+    pegados = [_norm(x).replace(" ", "") for x in nombres if x]
+    palabras = [set(_norm(x).split()) for x in nombres if x]
+    for b in bases:
+        toks = _tokens_clave(b)
+        if not toks:
+            continue
+        for w, pg in zip(palabras, pegados):
+            if all(t in w or (len(t) >= 4 and t in pg) for t in toks):
+                return True
+    return False
+
+
 def _anio_vintage(c: dict):
     """Año de emisión de una canción de AnisongDB según animeVintage («Winter 2026» → 2026); None si no lo trae."""
     m = re.search(r"\b(19|20)\d{2}\b", str(c.get("animeVintage") or ""))
@@ -558,9 +581,9 @@ def _nombres_anisong(c: dict) -> list:
 # ---- temporadas: nombres normalizados, AniList y guardia contra la Temporada 1
 ANILIST = "https://graphql.anilist.co"
 _ANILIST_Q = ("query($s:String){Page(perPage:15){media(search:$s,type:ANIME,sort:SEARCH_MATCH){"
-              "id idMal status format popularity seasonYear startDate{year month day} title{romaji english native} synonyms}}}")
+              "id idMal status format episodes popularity seasonYear startDate{year month day} title{romaji english native} synonyms}}}")
 _ANILIST_Q_MIN = ("query($s:String){Page(perPage:15){media(search:$s,type:ANIME,sort:SEARCH_MATCH){"
-                  "id idMal status format startDate{year month day} title{romaji english native} synonyms}}}")
+                  "id idMal status format episodes startDate{year month day} title{romaji english native} synonyms}}}")
 _ROMANOS = {"ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8}
 _RE_T = re.compile(r"\b(?:T|S)[-\s]?(\d{1,2})\b", re.I)
 _RE_SEASON = re.compile(r"\b(?:season|temporada|saison)\s*(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th)\s+season\b", re.I)
@@ -1011,6 +1034,7 @@ async def info_anime(client, nombre: str, jikan: bool = True) -> dict:
             info["oficiales"] = _oficiales_de(m, nombre, n)
             info["estado"] = m.get("status")
             info["formato"] = m.get("format")
+            info["episodios"] = m.get("episodes")
             info["anio"] = m.get("seasonYear") or (m.get("startDate") or {}).get("year")
             info["anilist_id"] = m.get("id")
             # el id solo se usa si la coincidencia es firme: con temporada pedida, la elegida por marca/franquicia;
@@ -1098,6 +1122,11 @@ def temas_de_anisongdb(canciones: list, anime: str, info=None):
             else:
                 continue  # p. ej. «T-2» nunca recibe los temas de la Temporada 1
         g["por_anio"] = por_anio
+        # la ficha debe ser de la franquicia pedida (o llamarse exactamente como un título oficial): evita que una ficha del
+        # mismo año con una palabra en común («Zero») o un parecido flojo se cuele
+        exacta = any(_norm(o) == _norm(x) for o in oficiales for x in g["nombres"])
+        if not exacta and not _comparte_franquicia(g["nombres"], [base, normalizar_nombre(anime)] + [anime_base(o) for o in oficiales[:3]]):
+            continue
         if anio and n and n > 1 and len(set(anios)) > 1:  # ficha que mezcla años: solo las canciones de esa temporada
             propias = [c for c in g["canciones"] if _anio_vintage(c) == anio]
             if propias:

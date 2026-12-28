@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AniMag - Biblioteca</title>
-  <link rel="stylesheet" href="css/styles.css?v=7">
+  <link rel="stylesheet" href="css/styles.css?v=8">
 </head>
 <body data-seccion="biblioteca">
 
@@ -17,6 +17,7 @@
       <div class="derecha">
         <button class="btn ghost" id="importar">Importar</button>
         <button class="btn ghost" id="exportar">Exportar</button>
+        <button class="btn ghost" id="sincMal">Sincronizar con MAL</button>
         <button class="btn ghost apagar" id="apagarServidor">Apagar servidor</button>
         <input type="file" id="archivo" accept=".json,application/json" hidden>
       </div>
@@ -37,16 +38,17 @@
       <div id="estado"></div>
     </div>
     <p class="suave" id="contador"></p>
+    <p class="suave" id="ayudaEdicion" hidden></p>
     <ul class="lista" id="obras"></ul>
     <div class="acciones">
       <button class="btn primary" id="anadir">Añadir nueva obra</button>
-      <button class="btn danger" id="modoEliminar">Eliminar</button>
+      <button class="btn azul" id="modoEditar">Editar</button>
     </div>
   </main>
 
-  <script src="js/api.js?v=4"></script>
+  <script src="js/api.js?v=5"></script>
   <script src="js/ui.js"></script>
   <script src="js/desplegables.js?v=4"></script>
-  <script src="js/biblioteca.js?v=4"></script>
+  <script src="js/biblioteca.js?v=5"></script>
 </body>
 </html>

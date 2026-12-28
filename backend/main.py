@@ -1,24 +1,27 @@
 import asyncio
-import base64
-import binascii
 import calendar
 import re
 import subprocess
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 import httpx
 import feedparser
-from fastapi import FastAPI, HTTPException, Request, UploadFile, File
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import copias
 import database as db
+import emision_service
 import ia_service
+import mal_service
 import musica_service
 
 BASE_DIR = db.BASE_DIR
@@ -45,7 +48,7 @@ class GZipSelectivo:
 
     async def __call__(self, scope, receive, send):
         ruta = scope.get("path", "") if scope["type"] == "http" else ""
-        if ruta.startswith("/api/") or ruta == "/" or ruta.endswith((".js", ".css", ".html", ".json")):
+        if (ruta.startswith("/api/") and not ruta.startswith("/api/exportar")) or ruta == "/" or ruta.endswith((".js", ".css", ".html", ".json")):
             await self.gzip(scope, receive, send)
         else:
             await self.app(scope, receive, send)
@@ -69,8 +72,19 @@ async def cabeceras_cache(request: Request, call_next):
 
 
 @app.on_event("startup")
-def startup_event():
+async def startup_event():
     db.init_db()
+    asyncio.create_task(_emisiones_al_arrancar())
+
+
+async def _emisiones_al_arrancar():
+    """Pocos segundos tras arrancar: comprueba si algún anime «En emisión» ya terminó (como mucho cada 12 h)."""
+    await asyncio.sleep(20)
+    try:
+        async with musica_service.cliente_http(10.0, 8.0) as client:
+            await emision_service.comprobar_emisiones(client)
+    except Exception as e:  # noqa: BLE001
+        print(f"[Emisión aviso] {type(e).__name__}: {e}")
 
 
 class ObraIn(BaseModel):
@@ -110,6 +124,12 @@ class TemporadaIn(BaseModel):
     portada: Optional[str] = None
     estrellas: Optional[float] = None
     temas_extra: Optional[dict] = None
+    mal_id: Optional[int] = None
+
+
+class OrdenIn(BaseModel):
+    tipo_obra: str
+    ids: list[str]
 
 
 class MoverIn(BaseModel):
@@ -151,6 +171,14 @@ def api_guardar_obra(obra: ObraIn):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@app.put("/api/obras/orden")
+def api_ordenar_obras(body: OrdenIn):
+    """Guarda el orden personalizado del índice (el que se arrastra en el modo Editar)."""
+    if body.tipo_obra not in ("anime", "manga"):
+        raise HTTPException(status_code=400, detail="Tipo de obra no válido.")
+    return {"ok": True, "total": db.reordenar_obras(body.tipo_obra, body.ids)}
+
+
 @app.delete("/api/obras/{obra_id}")
 def api_eliminar_obra(obra_id: str):
     db.eliminar_obra(obra_id)
@@ -158,10 +186,14 @@ def api_eliminar_obra(obra_id: str):
 
 
 @app.post("/api/obras/{obra_id}/temporadas")
-def api_guardar_temporada(obra_id: str, temp: TemporadaIn):
+def api_guardar_temporada(obra_id: str, temp: TemporadaIn, tareas: BackgroundTasks):
     try:
         datos = {k: v for k, v in temp.model_dump().items() if v is not None}
-        return db.guardar_temporada(obra_id, datos)
+        nueva = not datos.get("id")
+        guardada = db.guardar_temporada(obra_id, datos)
+        if nueva and not guardada.get("mal_id"):  # entrada nueva: se busca su mal_id sin hacer esperar al usuario
+            tareas.add_task(mal_service.vincular_temporada_nueva, guardada["id"])
+        return guardada
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -218,56 +250,50 @@ async def api_subir_portada(archivo: UploadFile = File(...)):
     return {"url": f"/uploads/{nombre_archivo}"}
 
 
-_RE_NOMBRE_PORTADA = re.compile(r"^[A-Za-z0-9_-]+\.(?:jpe?g|png|webp|gif)$", re.I)
+LIMITE_COPIA = 200 * 1024 * 1024  # una copia con todas las portadas en base64 pesa decenas de MB: se admiten hasta 200 MB
+
+
+def _respuesta_copia(adjunto: bool):
+    cabeceras = {"Cache-Control": "no-store"}
+    if adjunto:  # el navegador la guarda en disco directamente, sin pasarla por la memoria de la página
+        cabeceras["Content-Disposition"] = f'attachment; filename="animag_copia_{datetime.now():%Y%m%d}.json"'
+    return StreamingResponse(copias.exportar_trozos(UPLOADS_DIR), media_type="application/json", headers=cabeceras)
 
 
 @app.get("/api/exportar")
 def api_exportar():
-    obras = db.obtener_obras()
-    for obra in obras:
-        for t in obra["temporadas"]:
-            portada = t.get("portada") or ""
-            if not portada.startswith("/uploads/"):
-                continue
-            nombre = portada.rsplit("/", 1)[-1]
-            archivo = UPLOADS_DIR / nombre
-            if _RE_NOMBRE_PORTADA.match(nombre) and archivo.is_file():
-                # la imagen viaja dentro de la copia, en base64, junto a su entrada
-                t["portada_archivo"] = {
-                    "nombre": nombre,
-                    "base64": base64.b64encode(archivo.read_bytes()).decode("ascii"),
-                }
-    return {"version": 2, "obras": obras, "musica_favoritos": db.obtener_favoritos_musica()}
+    """La copia completa (JSON) generada por trozos, una obra cada vez."""
+    return _respuesta_copia(False)
 
 
-def _restaurar_portadas(payload: dict):
-    """Vuelve a escribir en uploads/ las imágenes de una copia exportada."""
-    for obra in payload.get("obras", []):
-        if not isinstance(obra, dict):
-            continue
-        for t in obra.get("temporadas") or []:
-            if not isinstance(t, dict):
-                continue
-            imagen = t.pop("portada_archivo", None)
-            if not isinstance(imagen, dict):
-                continue
-            nombre = str(imagen.get("nombre") or "")
-            if not _RE_NOMBRE_PORTADA.match(nombre):  # solo nombres simples: nada de rutas
-                continue
-            try:
-                datos = base64.b64decode(imagen.get("base64") or "", validate=True)
-            except (binascii.Error, ValueError):
-                continue
-            if datos:
-                (UPLOADS_DIR / nombre).write_bytes(datos)
-                t["portada"] = f"/uploads/{nombre}"
+@app.get("/api/exportar/descarga")
+def api_exportar_descarga():
+    return _respuesta_copia(True)
+
+
+@app.post("/api/importar/archivo")
+async def api_importar_archivo(archivo: UploadFile = File(...)):
+    """Importa una copia subida como archivo (multipart): se lee del disco por trozos y se escribe en una sola transacción,
+    así cabe una copia de 70-200 MB sin cargarla entera en memoria."""
+    if (getattr(archivo, "size", None) or 0) > LIMITE_COPIA:
+        raise HTTPException(status_code=413, detail=f"La copia pesa más de {LIMITE_COPIA // (1024 * 1024)} MB.")
+    try:
+        total = await asyncio.to_thread(copias.importar_archivo, archivo.file, UPLOADS_DIR)
+        return {"ok": True, "obras": total}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:  # noqa: BLE001
+        print(f"[Importar aviso] {type(e).__name__}: {e}")
+        raise HTTPException(status_code=500, detail=f"No se pudo importar: {type(e).__name__}: {e}")
 
 
 @app.post("/api/importar")
 def api_importar(payload: dict):
+    """Importación con el JSON en el cuerpo de la petición (formato antiguo; para copias grandes usa /api/importar/archivo)."""
     try:
         if isinstance(payload.get("obras"), list):
-            _restaurar_portadas(payload)
+            for obra in payload["obras"]:
+                copias.restaurar_portadas_obra(obra, UPLOADS_DIR)
         db.importar_json(payload)
         return {"ok": True}
     except ValueError as e:
@@ -357,6 +383,130 @@ async def api_apagar(request: Request):
         raise HTTPException(status_code=403, detail="Origen no permitido.")
     asyncio.create_task(_apagar_tras_pausa())
     return {"ok": True}
+
+
+
+# ---- MyAnimeList (estado y progreso; lo privado de AniMag nunca sale) y emisiones ----
+def _mismo_origen(request: Request):
+    origen = request.headers.get("origin")
+    if origen and origen.split("://", 1)[-1] != request.headers.get("host"):
+        raise HTTPException(status_code=403, detail="Origen no permitido.")
+
+
+def _redirect_mal(request: Request) -> str:
+    return f"{request.url.scheme}://{request.headers.get('host') or request.url.netloc}/api/mal/auth/callback"
+
+
+_sync_mal = {"estado": "inactivo", "mensaje": "", "resultado": None, "error": "", "inicio": 0.0}
+
+
+@app.get("/api/mal/estado")
+def api_mal_estado(request: Request):
+    return mal_service.estado_conexion(_redirect_mal(request))
+
+
+@app.get("/api/mal/auth/url")
+def api_mal_auth_url(request: Request):
+    try:
+        return {"url": mal_service.url_autorizacion(_redirect_mal(request))}
+    except mal_service.MalError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/mal/auth/callback")
+async def api_mal_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    if error or not code:
+        return RedirectResponse("/biblioteca.html?mal=error", status_code=302)
+    try:
+        async with musica_service.cliente_http(15.0, 10.0) as client:
+            await mal_service.intercambiar_codigo(client, code, state)
+    except mal_service.MalError as e:
+        print(f"[MAL] {e}")
+        return RedirectResponse("/biblioteca.html?mal=error", status_code=302)
+    return RedirectResponse("/biblioteca.html?mal=conectado", status_code=302)
+
+
+class CodigoMalIn(BaseModel):
+    code: str
+    state: Optional[str] = None
+
+
+@app.post("/api/mal/auth/codigo")
+async def api_mal_codigo(body: CodigoMalIn, request: Request):
+    """Alternativa al callback: pegar el `code` que MAL puso en la URL de redirección."""
+    _mismo_origen(request)
+    try:
+        async with musica_service.cliente_http(15.0, 10.0) as client:
+            usuario = await mal_service.intercambiar_codigo(client, body.code, body.state)
+    except mal_service.MalError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, "usuario": usuario}
+
+
+@app.post("/api/mal/desconectar")
+def api_mal_desconectar(request: Request):
+    _mismo_origen(request)
+    mal_service.desconectar()
+    return {"ok": True}
+
+
+class SyncMalIn(BaseModel):
+    tipo: str = "ambos"  # anime | manga | ambos
+
+
+async def _tarea_sync_mal(tipos: list):
+    try:
+        async with musica_service.cliente_http(20.0, 10.0) as client:
+            _sync_mal["mensaje"] = "Comprobando animes que ya han terminado…"
+            try:
+                cambios = await emision_service.comprobar_emisiones(client, forzar=True)
+            except Exception as e:  # noqa: BLE001  (no debe impedir la sincronización)
+                print(f"[Emisión aviso] {type(e).__name__}: {e}")
+                cambios = []
+
+            def avance(msg):
+                _sync_mal["mensaje"] = msg
+
+            res = await mal_service.sincronizar(client, tipos, UPLOADS_DIR, _optimizar_portada, avance)
+        res["finalizados"] = [c["nombre"] for c in cambios]
+        _sync_mal.update(estado="terminado", mensaje="Listo", resultado=res)
+    except mal_service.MalError as e:
+        _sync_mal.update(estado="error", error=str(e), mensaje="")
+    except Exception as e:  # noqa: BLE001
+        print(f"[MAL] sincronización: {type(e).__name__}: {e}")
+        _sync_mal.update(estado="error", error=str(e) or type(e).__name__, mensaje="")
+
+
+@app.post("/api/sync/mal")
+async def api_sync_mal(body: SyncMalIn, request: Request):
+    _mismo_origen(request)
+    tipo = body.tipo.lower()
+    if tipo not in ("anime", "manga", "ambos"):
+        raise HTTPException(status_code=400, detail="Tipo no válido.")
+    if _sync_mal["estado"] == "ejecutando":
+        return {"ok": True, "ya_en_curso": True}
+    if not db.obtener_ajuste("mal_auth"):
+        raise HTTPException(status_code=401, detail="Conecta primero tu cuenta de MyAnimeList.")
+    _sync_mal.update(estado="ejecutando", mensaje="Empezando…", resultado=None, error="", inicio=time.time())
+    asyncio.create_task(_tarea_sync_mal(["anime", "manga"] if tipo == "ambos" else [tipo]))
+    return {"ok": True}
+
+
+@app.get("/api/sync/mal/estado")
+def api_sync_mal_estado():
+    return {k: _sync_mal[k] for k in ("estado", "mensaje", "resultado", "error")}
+
+
+@app.post("/api/emision/comprobar")
+async def api_emision_comprobar(request: Request):
+    """La biblioteca lo llama al abrirse: revisa (con caché de 12 h) y devuelve los animes que acaban de finalizar."""
+    _mismo_origen(request)
+    try:
+        async with musica_service.cliente_http(10.0, 8.0) as client:
+            await emision_service.comprobar_emisiones(client)
+    except Exception as e:  # noqa: BLE001
+        print(f"[Emisión aviso] {type(e).__name__}: {e}")
+    return {"cambios": emision_service.tomar_avisos()}
 
 
 @app.get("/api/musica/buscar")

@@ -1,5 +1,6 @@
 import sqlite3
 import json
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -16,10 +17,25 @@ ATRIBUTOS_DEFECTO = {
 }
 
 
+class _Conexion(sqlite3.Connection):
+    """Conexión cuyo `with` confirma (o revierte) Y CIERRA al salir: sqlite3 por sí solo solo confirma, y cada `with` dejaba una
+    conexión abierta hasta que el recolector la liberaba (con una importación grande: «Too many open files»)."""
+
+    def __exit__(self, tipo, valor, traza):
+        try:
+            return super().__exit__(tipo, valor, traza)
+        finally:
+            self.close()
+
+
 def get_connection():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON;")
+    conn = sqlite3.connect(DB_PATH, factory=_Conexion, timeout=30)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -70,6 +86,11 @@ def init_db():
                 FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS ajustes (
+                clave TEXT PRIMARY KEY,
+                valor TEXT NOT NULL DEFAULT ''
+            );
+
             CREATE TABLE IF NOT EXISTS musica_favoritos (
                 temporada_id TEXT NOT NULL,
                 tipo TEXT NOT NULL CHECK(tipo IN ('OP', 'ED')),
@@ -89,6 +110,7 @@ def init_db():
             "tomos_leidos": "INTEGER DEFAULT 0",
             "temas_extra": "TEXT DEFAULT '{}'",  # URL manual y artista de cada opening/ending
             "completado_en": "TEXT DEFAULT ''",  # cuándo pasó a «Completado» (no cambia al editar otros datos)
+            "mal_id": "INTEGER",  # id de esa temporada / película / OVA en MyAnimeList
         }
         for columna, definicion in nuevas.items():
             if columna not in existentes:
@@ -102,6 +124,40 @@ def init_db():
                         "UPDATE temporadas SET tomos = duracion WHERE duracion != '' "
                         "AND obra_id IN (SELECT id FROM obras WHERE tipo_obra = 'manga')"
                     )
+        # obras: orden personalizado del índice y mal_id (solo se usa en obras sin formularios, que no tienen dónde guardarlo)
+        obras_cols = {fila["name"] for fila in conn.execute("PRAGMA table_info(obras)")}
+        if "orden" not in obras_cols:
+            conn.execute("ALTER TABLE obras ADD COLUMN orden INTEGER DEFAULT 0")
+            # el orden de siempre (cronológico) pasa a ser el orden guardado
+            for pos, fila in enumerate(conn.execute("SELECT id FROM obras ORDER BY creado_en ASC, rowid ASC").fetchall(), 1):
+                conn.execute("UPDATE obras SET orden = ? WHERE id = ?", (pos, fila["id"]))
+        if "mal_id" not in obras_cols:
+            conn.execute("ALTER TABLE obras ADD COLUMN mal_id INTEGER")
+
+
+# ---- ajustes sueltos (tokens de MyAnimeList, última comprobación de emisiones…) ----
+def obtener_ajuste(clave, defecto=None):
+    with get_connection() as conn:
+        fila = conn.execute("SELECT valor FROM ajustes WHERE clave = ?", (clave,)).fetchone()
+    if not fila:
+        return defecto
+    try:
+        return json.loads(fila["valor"])
+    except (TypeError, ValueError):
+        return defecto
+
+
+def guardar_ajuste(clave, valor):
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO ajustes (clave, valor) VALUES (?, ?) ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor",
+            (clave, json.dumps(valor, ensure_ascii=False)),
+        )
+
+
+def borrar_ajuste(clave):
+    with get_connection() as conn:
+        conn.execute("DELETE FROM ajustes WHERE clave = ?", (clave,))
 
 
 def _limpiar_temas_extra(extra, openings, endings):
@@ -135,6 +191,7 @@ def _fila_a_temporada(row):
     d["episodios_vistos"] = int(d.get("episodios_vistos") or 0)
     d["tomos_leidos"] = int(d.get("tomos_leidos") or 0)
     d["estrellas"] = float(d.get("estrellas") or 0)
+    d["mal_id"] = int(d["mal_id"]) if d.get("mal_id") else None
     return d
 
 
@@ -142,12 +199,12 @@ def obtener_obras(tipo_obra=None):
     with get_connection() as conn:
         if tipo_obra:
             obras_rows = conn.execute(
-                "SELECT * FROM obras WHERE tipo_obra = ? ORDER BY creado_en ASC",
+                "SELECT * FROM obras WHERE tipo_obra = ? ORDER BY orden ASC, creado_en ASC, rowid ASC",
                 (tipo_obra,),
             ).fetchall()
         else:
             obras_rows = conn.execute(
-                "SELECT * FROM obras ORDER BY creado_en ASC"
+                "SELECT * FROM obras ORDER BY orden ASC, creado_en ASC, rowid ASC"
             ).fetchall()
 
         # una sola consulta para todas las temporadas (antes: una por obra)
@@ -185,7 +242,12 @@ def obtener_obra(obra_id):
         return obra
 
 
-def guardar_obra(datos):
+def _siguiente_orden(conn):
+    return (conn.execute("SELECT COALESCE(MAX(orden), 0) FROM obras").fetchone()[0] or 0) + 1
+
+
+def _guardar_obra(conn, datos, permitir_repetida=False):
+    """Crea o renombra una obra con la conexión dada (sin abrir otra). → id de la obra."""
     nombre = str(datos.get("nombre", "")).strip()
     if not nombre:
         raise ValueError("La obra necesita un nombre.")
@@ -193,7 +255,7 @@ def guardar_obra(datos):
     progreso_base = datos.get("progreso_base", "Pendiente")
     obra_id = datos.get("id")
 
-    with get_connection() as conn:
+    if not permitir_repetida:
         repetida = conn.execute(
             "SELECT id FROM obras WHERE tipo_obra = ? AND LOWER(nombre) = LOWER(?) AND id != ?",
             (tipo_obra, nombre, obra_id or ""),
@@ -201,16 +263,39 @@ def guardar_obra(datos):
         if repetida:
             raise ValueError(f"«{nombre}» ya está en tu biblioteca.")
 
-        existe = obra_id and conn.execute("SELECT id FROM obras WHERE id = ?", (obra_id,)).fetchone()
-        if existe:
-            conn.execute("UPDATE obras SET nombre = ? WHERE id = ?", (nombre, obra_id))
-        else:
-            obra_id = obra_id or _nuevo_id()
-            conn.execute(
-                "INSERT INTO obras (id, tipo_obra, nombre, progreso_base, creado_en) VALUES (?, ?, ?, ?, ?)",
-                (obra_id, tipo_obra, nombre, progreso_base, datetime.utcnow().isoformat()),
-            )
+    existe = obra_id and conn.execute("SELECT id FROM obras WHERE id = ?", (obra_id,)).fetchone()
+    if existe:
+        conn.execute("UPDATE obras SET nombre = ? WHERE id = ?", (nombre, obra_id))
+    else:
+        obra_id = obra_id or _nuevo_id()
+        orden = datos.get("orden")
+        orden = int(orden) if isinstance(orden, (int, float)) and not isinstance(orden, bool) else _siguiente_orden(conn)
+        mal_id = datos.get("mal_id")
+        conn.execute(
+            "INSERT INTO obras (id, tipo_obra, nombre, progreso_base, creado_en, orden, mal_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (obra_id, tipo_obra, nombre, progreso_base, datos.get("creado_en") or datetime.utcnow().isoformat(), orden,
+             int(mal_id) if mal_id else None),
+        )
+    return obra_id
+
+
+def guardar_obra(datos):
+    with get_connection() as conn:
+        obra_id = _guardar_obra(conn, datos)
     return obtener_obra(obra_id)
+
+
+def reordenar_obras(tipo_obra, ids):
+    """Guarda el orden personalizado del índice: `ids` (de ese tipo) pasan a ir en ese orden; las que no vengan, detrás."""
+    with get_connection() as conn:
+        actuales = [f["id"] for f in conn.execute(
+            "SELECT id FROM obras WHERE tipo_obra = ? ORDER BY orden ASC, creado_en ASC, rowid ASC", (tipo_obra,))]
+        conocidas = set(actuales)
+        nuevas = list(dict.fromkeys(i for i in ids if i in conocidas))
+        final = nuevas + [i for i in actuales if i not in set(nuevas)]
+        for pos, obra_id in enumerate(final, 1):
+            conn.execute("UPDATE obras SET orden = ? WHERE id = ?", (pos, obra_id))
+    return len(final)
 
 
 def eliminar_obra(obra_id):
@@ -221,96 +306,102 @@ def eliminar_obra(obra_id):
 def guardar_temporada(obra_id, datos, conservar_fecha=False):
     # conservar_fecha: al importar una copia se respeta la fecha que traía cada entrada
     with get_connection() as conn:
-        obra = conn.execute("SELECT id FROM obras WHERE id = ?", (obra_id,)).fetchone()
-        if not obra:
-            raise ValueError("La obra ya no existe.")
+        return _guardar_temporada(conn, obra_id, datos, conservar_fecha)
 
-        temp_id = datos.get("id")
-        previa = temp_id and conn.execute("SELECT * FROM temporadas WHERE id = ?", (temp_id,)).fetchone()
 
-        if previa:
-            actual = _fila_a_temporada(previa)
-            actual.update({k: v for k, v in datos.items() if v is not None})
-            d = actual
-        else:
-            d = datos
+def _guardar_temporada(conn, obra_id, datos, conservar_fecha=False):
+    """Crea o actualiza una temporada con la conexión dada (sin abrir otra). → la temporada guardada."""
+    obra = conn.execute("SELECT id FROM obras WHERE id = ?", (obra_id,)).fetchone()
+    if not obra:
+        raise ValueError("La obra ya no existe.")
 
-        ahora = datetime.utcnow().isoformat()
-        progreso_nuevo = d.get("progreso", "Pendiente")
-        if progreso_nuevo != "Completado":
-            completado_en = ""
-        elif conservar_fecha:  # importación: se respeta lo que traía la copia
-            completado_en = d.get("completado_en") or d.get("actualizado_en") or ahora
-        elif previa and previa["progreso"] == "Completado":
-            # ya estaba completado: editar una nota o la puntuación NO cambia cuándo se terminó
-            completado_en = previa["completado_en"] or previa["actualizado_en"] or ahora
-        else:
-            completado_en = ahora  # pasa a «Completado» en este guardado
+    temp_id = datos.get("id")
+    previa = temp_id and conn.execute("SELECT * FROM temporadas WHERE id = ?", (temp_id,)).fetchone()
 
-        campos = (
-            obra_id,
-            d.get("nombre", ""),
-            d.get("creador", ""),
-            d.get("estudio", ""),
-            d.get("genero", ""),
-            d.get("tipo", ""),
-            d.get("temporada", ""),
-            str(d.get("episodios", "")),
-            int(d.get("episodios_vistos", 0) or 0),
-            str(d.get("duracion", "")),
-            d.get("estado_emision", ""),
-            d.get("temporada_emision", ""),
-            d.get("dia_emision", ""),
-            d.get("fecha_inicio_emision", ""),
-            str(d.get("anio_publicacion", "")),
-            d.get("sinopsis", ""),
-            d.get("progreso", "Pendiente"),
-            json.dumps(d.get("plataformas", []), ensure_ascii=False),
-            json.dumps({**ATRIBUTOS_DEFECTO, **d.get("atributos", {})}, ensure_ascii=False),
-            json.dumps(d.get("personajes", []), ensure_ascii=False),
-            json.dumps(d.get("openings", []), ensure_ascii=False),
-            json.dumps(d.get("endings", []), ensure_ascii=False),
-            d.get("momentos", ""),
-            d.get("portada", ""),
-            float(d.get("estrellas", 0) or 0),
-            d.get("editorial_espana", "") or "",
-            (d.get("actualizado_en") if conservar_fecha else None) or datetime.utcnow().isoformat(),
-            str(d.get("tomos", "") or ""),
-            int(d.get("tomos_leidos", 0) or 0),
-            json.dumps(_limpiar_temas_extra(d.get("temas_extra"), d.get("openings"), d.get("endings")), ensure_ascii=False),
-            completado_en,
+    if previa:
+        actual = _fila_a_temporada(previa)
+        actual.update({k: v for k, v in datos.items() if v is not None})
+        d = actual
+    else:
+        d = datos
+
+    ahora = datetime.utcnow().isoformat()
+    progreso_nuevo = d.get("progreso", "Pendiente")
+    if progreso_nuevo != "Completado":
+        completado_en = ""
+    elif conservar_fecha:  # importación: se respeta lo que traía la copia
+        completado_en = d.get("completado_en") or d.get("actualizado_en") or ahora
+    elif previa and previa["progreso"] == "Completado":
+        # ya estaba completado: editar una nota o la puntuación NO cambia cuándo se terminó
+        completado_en = previa["completado_en"] or previa["actualizado_en"] or ahora
+    else:
+        completado_en = ahora  # pasa a «Completado» en este guardado
+
+    campos = (
+        obra_id,
+        d.get("nombre", ""),
+        d.get("creador", ""),
+        d.get("estudio", ""),
+        d.get("genero", ""),
+        d.get("tipo", ""),
+        d.get("temporada", ""),
+        str(d.get("episodios", "")),
+        int(d.get("episodios_vistos", 0) or 0),
+        str(d.get("duracion", "")),
+        d.get("estado_emision", ""),
+        d.get("temporada_emision", ""),
+        d.get("dia_emision", ""),
+        d.get("fecha_inicio_emision", ""),
+        str(d.get("anio_publicacion", "")),
+        d.get("sinopsis", ""),
+        d.get("progreso", "Pendiente"),
+        json.dumps(d.get("plataformas", []), ensure_ascii=False),
+        json.dumps({**ATRIBUTOS_DEFECTO, **d.get("atributos", {})}, ensure_ascii=False),
+        json.dumps(d.get("personajes", []), ensure_ascii=False),
+        json.dumps(d.get("openings", []), ensure_ascii=False),
+        json.dumps(d.get("endings", []), ensure_ascii=False),
+        d.get("momentos", ""),
+        d.get("portada", ""),
+        float(d.get("estrellas", 0) or 0),
+        d.get("editorial_espana", "") or "",
+        (d.get("actualizado_en") if conservar_fecha else None) or datetime.utcnow().isoformat(),
+        str(d.get("tomos", "") or ""),
+        int(d.get("tomos_leidos", 0) or 0),
+        json.dumps(_limpiar_temas_extra(d.get("temas_extra"), d.get("openings"), d.get("endings")), ensure_ascii=False),
+        completado_en,
+        int(d["mal_id"]) if str(d.get("mal_id") or "").isdigit() else None,
+    )
+
+    if previa:
+        conn.execute(
+            """
+            UPDATE temporadas SET
+                obra_id=?, nombre=?, creador=?, estudio=?, genero=?, tipo=?,
+                temporada=?, episodios=?, episodios_vistos=?, duracion=?, estado_emision=?,
+                temporada_emision=?, dia_emision=?, fecha_inicio_emision=?, anio_publicacion=?,
+                sinopsis=?, progreso=?, plataformas=?, atributos=?, personajes=?, openings=?,
+                endings=?, momentos=?, portada=?, estrellas=?, editorial_espana=?, actualizado_en=?, tomos=?, tomos_leidos=?, temas_extra=?, completado_en=?, mal_id=?
+            WHERE id=?
+            """,
+            (*campos, temp_id),
+        )
+    else:
+        temp_id = temp_id or _nuevo_id()
+        conn.execute(
+            """
+            INSERT INTO temporadas (
+                id, obra_id, nombre, creador, estudio, genero, tipo,
+                temporada, episodios, episodios_vistos, duracion, estado_emision,
+                temporada_emision, dia_emision, fecha_inicio_emision, anio_publicacion,
+                sinopsis, progreso, plataformas, atributos, personajes, openings,
+                endings, momentos, portada, estrellas, editorial_espana, actualizado_en, tomos, tomos_leidos, temas_extra, completado_en, mal_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (temp_id, *campos),
         )
 
-        if previa:
-            conn.execute(
-                """
-                UPDATE temporadas SET
-                    obra_id=?, nombre=?, creador=?, estudio=?, genero=?, tipo=?,
-                    temporada=?, episodios=?, episodios_vistos=?, duracion=?, estado_emision=?,
-                    temporada_emision=?, dia_emision=?, fecha_inicio_emision=?, anio_publicacion=?,
-                    sinopsis=?, progreso=?, plataformas=?, atributos=?, personajes=?, openings=?,
-                    endings=?, momentos=?, portada=?, estrellas=?, editorial_espana=?, actualizado_en=?, tomos=?, tomos_leidos=?, temas_extra=?, completado_en=?
-                WHERE id=?
-                """,
-                (*campos, temp_id),
-            )
-        else:
-            temp_id = temp_id or _nuevo_id()
-            conn.execute(
-                """
-                INSERT INTO temporadas (
-                    id, obra_id, nombre, creador, estudio, genero, tipo,
-                    temporada, episodios, episodios_vistos, duracion, estado_emision,
-                    temporada_emision, dia_emision, fecha_inicio_emision, anio_publicacion,
-                    sinopsis, progreso, plataformas, atributos, personajes, openings,
-                    endings, momentos, portada, estrellas, editorial_espana, actualizado_en, tomos, tomos_leidos, temas_extra, completado_en
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (temp_id, *campos),
-            )
-
-        fila = conn.execute("SELECT * FROM temporadas WHERE id = ?", (temp_id,)).fetchone()
-        return _fila_a_temporada(fila)
+    fila = conn.execute("SELECT * FROM temporadas WHERE id = ?", (temp_id,)).fetchone()
+    return _fila_a_temporada(fila)
 
 
 def eliminar_temporada(temporada_id):
@@ -364,31 +455,146 @@ def marcar_favorito_musica(temporada_id, tipo, titulo, favorito=True):
             )
 
 
-def importar_json(data):
-    if not isinstance(data, dict) or not isinstance(data.get("obras"), list):
-        raise ValueError("Formato de copia de seguridad inválido.")
+# ---- MyAnimeList y emisiones ----
+def elementos_para_mal(tipo_obra):
+    """Lo que se sincroniza con MAL: cada temporada y cada obra sin formularios (de esas solo se conoce el estado).
+    Solo se leen los campos públicos (estado y progreso): puntuaciones, notas y demás datos privados no salen de aquí."""
+    with get_connection() as conn:
+        items = []
+        for t in conn.execute(
+            "SELECT t.id, t.obra_id, t.nombre, t.progreso, t.episodios, t.episodios_vistos, t.tomos, t.tomos_leidos, "
+            "t.mal_id, t.actualizado_en, o.nombre AS obra_nombre FROM temporadas t JOIN obras o ON o.id = t.obra_id "
+            "WHERE o.tipo_obra = ? ORDER BY o.orden ASC, o.creado_en ASC, t.rowid ASC", (tipo_obra,)
+        ).fetchall():
+            items.append({"clase": "temporada", "id": t["id"], "obra_id": t["obra_id"], "nombre": t["nombre"] or t["obra_nombre"],
+                          "obra_nombre": t["obra_nombre"], "progreso": t["progreso"], "episodios": t["episodios"],
+                          "episodios_vistos": int(t["episodios_vistos"] or 0), "tomos": t["tomos"],
+                          "tomos_leidos": int(t["tomos_leidos"] or 0), "mal_id": t["mal_id"], "actualizado_en": t["actualizado_en"] or ""})
+        for o in conn.execute(
+            "SELECT id, nombre, progreso_base, mal_id, creado_en FROM obras WHERE tipo_obra = ? "
+            "AND id NOT IN (SELECT obra_id FROM temporadas) ORDER BY orden ASC", (tipo_obra,)
+        ).fetchall():
+            items.append({"clase": "obra", "id": o["id"], "obra_id": o["id"], "nombre": o["nombre"], "obra_nombre": o["nombre"],
+                          "progreso": o["progreso_base"], "episodios": "", "episodios_vistos": 0, "tomos": "", "tomos_leidos": 0,
+                          "mal_id": o["mal_id"], "actualizado_en": o["creado_en"] or ""})
+        return items
 
+
+def fijar_mal_id(clase, item_id, mal_id, sobrescribir=False):
+    """Guarda el mal_id de una temporada (clase 'temporada') o de una obra sin formularios (clase 'obra'). → True si cambió."""
+    tabla = "obras" if clase == "obra" else "temporadas"
+    with get_connection() as conn:
+        cond = "" if sobrescribir else " AND (mal_id IS NULL OR mal_id = 0)"
+        cur = conn.execute(f"UPDATE {tabla} SET mal_id = ? WHERE id = ?{cond}", (int(mal_id), item_id))
+        return cur.rowcount > 0
+
+
+def aplicar_estado_mal(clase, item_id, progreso, vistos=None, tomos_leidos=None, fecha=None):
+    """MAL → AniMag: cambia SOLO el estado y el progreso (episodios / tomos). `fecha` (UTC, ISO) pasa a ser actualizado_en para que
+    la siguiente sincronización vea ambos lados al día. Lo demás (puntuación, notas, personajes…) no se toca."""
+    fecha = fecha or datetime.utcnow().isoformat()
+    with get_connection() as conn:
+        if clase == "obra":
+            conn.execute("UPDATE obras SET progreso_base = ? WHERE id = ?", (progreso, item_id))
+            return
+        previa = conn.execute("SELECT progreso, completado_en FROM temporadas WHERE id = ?", (item_id,)).fetchone()
+        if not previa:
+            return
+        if progreso != "Completado":
+            completado_en = ""
+        elif previa["progreso"] == "Completado":
+            completado_en = previa["completado_en"] or fecha
+        else:
+            completado_en = fecha
+        conn.execute(
+            "UPDATE temporadas SET progreso = ?, episodios_vistos = COALESCE(?, episodios_vistos), "
+            "tomos_leidos = COALESCE(?, tomos_leidos), completado_en = ?, actualizado_en = ? WHERE id = ?",
+            (progreso, vistos, tomos_leidos, completado_en, fecha, item_id),
+        )
+
+
+def crear_desde_mal(tipo_obra, nombre, progreso, mal_id, datos=None, fecha=None):
+    """Entrada que existe en MAL y no en AniMag: se crea con todos los campos privados vacíos. → id de la temporada."""
+    datos = {k: v for k, v in (datos or {}).items() if v not in (None, "")}
+    fecha = fecha or datetime.utcnow().isoformat()
+    with get_connection() as conn:
+        obra = conn.execute("SELECT id FROM obras WHERE tipo_obra = ? AND LOWER(nombre) = LOWER(?)", (tipo_obra, nombre)).fetchone()
+        obra_id = obra["id"] if obra else _guardar_obra(conn, {"tipo_obra": tipo_obra, "nombre": nombre, "progreso_base": progreso})
+        t = _guardar_temporada(conn, obra_id, {**datos, "nombre": nombre, "progreso": progreso, "mal_id": mal_id,
+                                               "actualizado_en": fecha}, conservar_fecha=True)
+        return t["id"]
+
+
+def temporadas_en_emision():
+    """Temporadas de anime marcadas «En emisión»."""
+    with get_connection() as conn:
+        filas = conn.execute(
+            "SELECT t.id, t.obra_id, t.nombre, o.nombre AS obra_nombre, t.episodios, t.episodios_vistos, t.progreso, t.mal_id "
+            "FROM temporadas t JOIN obras o ON o.id = t.obra_id "
+            "WHERE LOWER(o.tipo_obra) = 'anime' AND LOWER(t.estado_emision) LIKE 'en emisi%' ORDER BY o.orden, t.rowid"
+        ).fetchall()
+        return [dict(f) for f in filas]
+
+
+def importar_copia(origen):
+    """Restaura una copia de seguridad en UNA sola conexión y transacción: o entra entera o no cambia nada.
+    `origen` es un iterable de pares (clave, valor) —lo que produce `leer_copia`—:
+    ('obras', None) al empezar la lista de obras, ('obra', dict) por cada una y ('musica_favoritos', lista).
+    Al ser perezoso, una copia de cientos de MB se procesa obra a obra sin cargarla entera en memoria."""
     with get_connection() as conn:
         conn.execute("DELETE FROM temporadas")
         conn.execute("DELETE FROM obras")
+        hay_obras, n, favoritos = False, 0, []
+        for clave, valor in origen:
+            if clave == "obras":
+                hay_obras = True
+            elif clave == "musica_favoritos" and isinstance(valor, list):
+                favoritos = valor
+            elif clave == "obra" and isinstance(valor, dict):
+                n += 1
+                obra_id = _guardar_obra(conn, {
+                    "id": valor.get("id"),
+                    "tipo_obra": valor.get("tipo_obra", "anime"),
+                    "nombre": valor.get("nombre", "Sin título"),
+                    "progreso_base": valor.get("progreso_base", "Pendiente"),
+                    "creado_en": valor.get("creado_en"),
+                    "orden": valor.get("orden") if isinstance(valor.get("orden"), int) else n,  # copias antiguas: el orden del archivo
+                    "mal_id": valor.get("mal_id"),
+                }, permitir_repetida=True)
+                es_manga = valor.get("tipo_obra") == "manga"
+                for t in valor.get("temporadas") or []:
+                    if not isinstance(t, dict):
+                        continue
+                    if es_manga and "tomos" not in t and t.get("duracion"):
+                        t = {**t, "tomos": t["duracion"]}  # copias antiguas: el total de tomos iba en «duracion»
+                    _guardar_temporada(conn, obra_id, t, conservar_fecha=True)
+        if not hay_obras:
+            raise ValueError("Formato de copia de seguridad inválido.")  # la transacción se revierte: no se pierde nada
+        # los favoritos de música viajan en la copia (borrar las entradas arriba los había eliminado)
+        for f in favoritos:
+            try:
+                tipo = str(f.get("tipo") or "").upper()
+                titulo = str(f.get("titulo") or "").strip()
+                if tipo in ("OP", "ED") and titulo and conn.execute(
+                        "SELECT 1 FROM temporadas WHERE id = ?", (f.get("temporada_id"),)).fetchone():
+                    conn.execute(
+                        "INSERT OR IGNORE INTO musica_favoritos (temporada_id, tipo, titulo, creado_en) VALUES (?, ?, ?, ?)",
+                        (f["temporada_id"], tipo, titulo, datetime.utcnow().isoformat()),
+                    )
+            except (AttributeError, KeyError):
+                continue
+    return n
 
-    for o in data["obras"]:
-        obra_guardada = guardar_obra(
-            {
-                "id": o.get("id"),
-                "tipo_obra": o.get("tipo_obra", "anime"),
-                "nombre": o.get("nombre", "Sin título"),
-                "progreso_base": o.get("progreso_base", "Pendiente"),
-            }
-        )
-        for t in o.get("temporadas", []):
-            if obra_guardada["tipo_obra"] == "manga" and "tomos" not in t and t.get("duracion"):
-                t = {**t, "tomos": t["duracion"]}  # copias antiguas: el total de tomos iba en «duracion»
-            guardar_temporada(obra_guardada["id"], t, conservar_fecha=True)
 
-    # los favoritos de música viajan en la copia (borrar las entradas arriba los había eliminado)
-    for f in data.get("musica_favoritos") or []:
-        try:
-            marcar_favorito_musica(f.get("temporada_id"), f.get("tipo"), f.get("titulo"), True)
-        except (ValueError, AttributeError):
-            pass
+def importar_json(data):
+    """Copia ya cargada en memoria (formato antiguo / pruebas)."""
+    if not isinstance(data, dict) or not isinstance(data.get("obras"), list):
+        raise ValueError("Formato de copia de seguridad inválido.")
+
+    def pares():
+        yield "obras", None
+        for o in data["obras"]:
+            yield "obra", o
+        yield "musica_favoritos", data.get("musica_favoritos") or []
+
+    return importar_copia(pares())

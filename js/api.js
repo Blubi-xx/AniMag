@@ -86,6 +86,11 @@
     return req('/api/obras', { method: 'POST', body: JSON.stringify(obra) });
   }
 
+  // orden personalizado del índice: ids de ese tipo en el orden deseado
+  async function reordenarObras(tipo_obra, ids) {
+    return req('/api/obras/orden', { method: 'PUT', body: JSON.stringify({ tipo_obra, ids }) });
+  }
+
   async function eliminarObra(id) {
     await req(`/api/obras/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
@@ -227,6 +232,31 @@
   async function importarDatos(data) {
     await req('/api/importar', { method: 'POST', body: JSON.stringify(data) });
   }
+
+  // Copia grande (decenas de MB con portadas): se envía el archivo tal cual como multipart, sin leerlo ni reserializarlo en el navegador
+  async function importarArchivo(archivo) {
+    const form = new FormData();
+    form.append('archivo', archivo, archivo.name || 'copia.json');
+    const res = await fetch('/api/importar/archivo', { method: 'POST', body: form }); // sin Content-Type: el navegador pone el boundary
+    if (!res.ok) {
+      let msg = `Error ${res.status}`;
+      if (res.status === 413) msg = 'El archivo es demasiado grande para el servidor (si hay un proxy delante, sube su límite: nginx client_max_body_size 200m).';
+      try { const err = await res.json(); if (err.detail) msg = err.detail; } catch {}
+      throw new Error(msg);
+    }
+    cacheObras.clear();
+    window.dispatchEvent(new Event('animag:datos'));
+    return res.json();
+  }
+
+  /* ---- MyAnimeList y emisiones ---- */
+  const estadoMal = () => req('/api/mal/estado');
+  const urlAutorizacionMal = () => req('/api/mal/auth/url');
+  const enviarCodigoMal = (code) => req('/api/mal/auth/codigo', { method: 'POST', body: JSON.stringify({ code }) });
+  const desconectarMal = () => req('/api/mal/desconectar', { method: 'POST', body: '{}' });
+  const sincronizarMal = (tipo) => req('/api/sync/mal', { method: 'POST', body: JSON.stringify({ tipo }) });
+  const estadoSincronizacionMal = () => req('/api/sync/mal/estado');
+  const comprobarEmision = () => req('/api/emision/comprobar', { method: 'POST', body: '{}' });
 
   // fecha ('AAAA-MM-DD…' o marca de tiempo) como día sin horas; null si no vale
   function diaDe(valor) {
@@ -611,6 +641,15 @@
     obtenerObra,
     guardarObra,
     eliminarObra,
+    reordenarObras,
+    importarArchivo,
+    estadoMal,
+    urlAutorizacionMal,
+    enviarCodigoMal,
+    desconectarMal,
+    sincronizarMal,
+    estadoSincronizacionMal,
+    comprobarEmision,
     guardarTemporada,
     eliminarTemporada,
     moverTemporada,

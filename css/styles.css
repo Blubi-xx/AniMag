@@ -44,6 +44,7 @@ h1, h2, h3 { margin: 0 0 12px; }
 .btn.ghost { background: transparent; border-color: var(--borde); color: var(--texto); }
 /* Editar y Eliminar: misma forma que el resto de .btn */
 .btn.editar { background: var(--panel-2); border-color: var(--borde); color: var(--texto); }
+.btn.azul { background: linear-gradient(90deg, #2563eb, var(--acento-2)); }
 .btn.danger { background: rgba(220,38,38,.14); border-color: rgba(248,113,113,.45); color: #fca5a5; }
 .btn.danger:hover { background: rgba(220,38,38,.26); }
 .input, .select, .textarea { width: 100%; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--borde); background: var(--panel-2); color: var(--texto); font-size: 14px; }
@@ -405,3 +406,21 @@ body.con-barra { padding-bottom: 92px; }
 .am-aviso-yt { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; }
 .am-aviso-yt[hidden] { display: none; }
 .am-aviso-yt .btn { text-decoration: none; }
+
+/* ---- modo Editar del índice: arrastrar para reordenar ---- */
+.lista li.arrastrable { cursor: grab; }
+.lista li.arrastrando { opacity: .4; }
+.lista li.soltar-antes { box-shadow: inset 0 3px 0 var(--acento-2); }
+.lista li.soltar-despues { box-shadow: inset 0 -3px 0 var(--acento-2); }
+.asa { flex: none; color: var(--suave); font-size: 20px; line-height: 1; padding: 0 4px 0 10px; user-select: none; cursor: grab; }
+.lista.editando .fila .titulo { cursor: text; text-decoration: underline dotted var(--suave); text-underline-offset: 4px; }
+.lista.editando a.fila { cursor: default; }
+
+/* ---- sincronización con MyAnimeList ---- */
+.mal-opciones { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+.mal-opciones label { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border: 1px solid var(--borde); border-radius: 10px; cursor: pointer; background: var(--panel-2); }
+.mal-opciones input:checked + span { color: var(--acento-2); font-weight: 700; }
+.mal-resumen { display: grid; gap: 8px; margin: 12px 0; }
+.mal-resumen div { display: flex; justify-content: space-between; gap: 16px; padding: 10px 14px; background: var(--panel-2); border: 1px solid var(--borde); border-radius: 10px; }
+.mal-resumen b { color: var(--acento-2); font-size: 18px; }
+.mal-estado { min-height: 1.4em; }
