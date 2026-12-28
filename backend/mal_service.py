@@ -233,17 +233,42 @@ async def lista_mal(client, tipo: str, progreso=None):
     return entradas
 
 
-def _cuerpo_push(tipo: str, item: dict) -> dict:
+def _entero(x) -> int:
+    """Total guardado como texto («12», «?», «») → número; 0 si no hay."""
+    m = re.search(r"\d+", str(x or ""))
+    return int(m.group()) if m else 0
+
+
+def _contadores(tipo: str, item: dict, nodo=None) -> dict:
+    """Progreso REAL de una temporada de AniMag, listo para MAL: {'num_watched_episodes'} (anime) o {'num_chapters_read', 'num_volumes_read'}
+    (manga). Una entrada «Completado» con el contador vacío (AniMag a veces guarda el total pero no los vistos) cuenta como terminada:
+    vistos si hay; si no, el total de AniMag y, en su defecto, el total de MAL. Un contador a 0 NO aparece: así nunca se baja a 0 lo que MAL ya tiene."""
+    nodo = nodo or {}
+    if item.get("clase") != "temporada":
+        return {}
+    completado = item.get("progreso") == "Completado"
+    if tipo == "anime":
+        n = int(item.get("episodios_vistos") or 0)
+        if n <= 0 and completado:
+            n = _entero(item.get("episodios")) or int(nodo.get("num_episodes") or 0)
+        return {"num_watched_episodes": n} if n > 0 else {}
+    cap, vol = int(item.get("episodios_vistos") or 0), int(item.get("tomos_leidos") or 0)
+    if cap <= 0 and completado:
+        cap = _entero(item.get("episodios")) or int(nodo.get("num_chapters") or 0)
+    if vol <= 0 and completado:
+        vol = _entero(item.get("tomos")) or int(nodo.get("num_volumes") or 0)
+    out = {}
+    if cap > 0:
+        out["num_chapters_read"] = cap
+    if vol > 0:
+        out["num_volumes_read"] = vol
+    return out
+
+
+def _cuerpo_push(tipo: str, item: dict, nodo=None) -> dict:
     """Lo ÚNICO que AniMag envía a MAL: estado y progreso. Lista blanca: ningún dato privado puede colarse (nunca `score`)."""
     cuerpo = {"status": _PROGRESO_A_MAL[tipo].get(item.get("progreso"), _PROGRESO_A_MAL[tipo]["Pendiente"])}
-    if item.get("clase") == "temporada":
-        if tipo == "anime":
-            cuerpo["num_watched_episodes"] = int(item.get("episodios_vistos") or 0)
-        else:  # en manga «episodios_vistos» son los capítulos leídos; sin nada anotado no se pisa lo que haya en MAL
-            if int(item.get("episodios_vistos") or 0) > 0:
-                cuerpo["num_chapters_read"] = int(item["episodios_vistos"])
-            if int(item.get("tomos_leidos") or 0) > 0:
-                cuerpo["num_volumes_read"] = int(item["tomos_leidos"])
+    cuerpo.update(_contadores(tipo, item, nodo))
     assert set(cuerpo) <= {"status", "num_watched_episodes", "num_chapters_read", "num_volumes_read"}
     return cuerpo
 
@@ -282,16 +307,22 @@ def _nombres_mal(nodo: dict) -> list:
 
 
 # ---------------------------------------------------------------- decisión por entrada
-def decidir(tipo: str, item: dict, ls: dict):
+def decidir(tipo: str, item: dict, ls: dict, nodo=None):
     """Compara una entrada de AniMag con su list_status de MAL. → ('igual'|'push'|'pull', datos).
     Gana el lado actualizado más recientemente (actualizado_en de AniMag vs updated_at de MAL) y solo cambia estado y progreso."""
     mal_prog = _MAL_A_PROGRESO[tipo].get(ls.get("status"), "Pendiente")
     n_mal = int(ls.get("num_episodes_watched" if tipo == "anime" else "num_volumes_read") or 0)
     cap_mal = int(ls.get("num_chapters_read") or 0)
-    cuerpo = _cuerpo_push(tipo, item)
+    cuerpo = _cuerpo_push(tipo, item, nodo)
     valores_mal = {"status": ls.get("status"), "num_watched_episodes": int(ls.get("num_episodes_watched") or 0),
                    "num_chapters_read": cap_mal, "num_volumes_read": int(ls.get("num_volumes_read") or 0)}
     push_dif = any(valores_mal.get(k) != v for k, v in cuerpo.items())
+    # Reparación: terminado en ambos lados pero MAL con el contador a 0 (quedó así tras una sincronización antigua) y AniMag sabe el total:
+    # se corrige en MAL sin mirar fechas (la subida errónea hizo que MAL pareciera «más reciente»).
+    claves = ["num_watched_episodes"] if tipo == "anime" else ["num_chapters_read", "num_volumes_read"]
+    if (item.get("progreso") == "Completado" and ls.get("status") == "completed"
+            and any(k in cuerpo and valores_mal[k] == 0 for k in claves)):
+        return "push", cuerpo
 
     pull = {"progreso": mal_prog}
     if item.get("clase") == "temporada":
@@ -302,9 +333,12 @@ def decidir(tipo: str, item: dict, ls: dict):
                 pull["tomos_leidos"] = n_mal
             if cap_mal > 0 or int(item.get("episodios_vistos") or 0) == 0:
                 pull["vistos"] = cap_mal
+    efectivo = _contadores(tipo, item, nodo)  # lo que AniMag realmente lleva (un «Completado» con contador vacío vale el total)
+    ev = efectivo.get("num_watched_episodes" if tipo == "anime" else "num_chapters_read", 0)
+    tv = efectivo.get("num_volumes_read", 0)
     pull_dif = (mal_prog != item.get("progreso")
-                or (pull.get("vistos") is not None and pull["vistos"] != int(item.get("episodios_vistos") or 0))
-                or (pull.get("tomos_leidos") is not None and pull["tomos_leidos"] != int(item.get("tomos_leidos") or 0)))
+                or (pull.get("vistos") is not None and pull["vistos"] != ev)
+                or (pull.get("tomos_leidos") is not None and pull["tomos_leidos"] != tv))
 
     f_mal, f_loc = _fecha(ls.get("updated_at")), _fecha(item.get("actualizado_en"))
     if f_loc and (not f_mal or f_loc > f_mal):
@@ -629,7 +663,7 @@ async def sincronizar(client, tipos: list, uploads: Path, optimizar_portada, ava
                                            "juegos": [tuple(analizar(nombre_obra)["tokens"])] if sum(len(w) for w in analizar(nombre_obra)["tokens"]) >= 5 else []})
                     continue
                 ls = {**ls, "_total": _total_mal(tipo, nodo)}
-                accion, datos = decidir(tipo, item, ls)
+                accion, datos = decidir(tipo, item, ls, nodo)
                 if accion == "pull":
                     res["actualizados_animag"] += 1
                     res["detalle"].append(f"AniMag ← MAL: {item['nombre']}")
