@@ -267,12 +267,19 @@ def _contadores(tipo: str, item: dict, nodo=None) -> dict:
         n = int(item.get("episodios_vistos") or 0)
         if n <= 0 and completado and not item.get("reviendo"):
             n = _entero(item.get("episodios")) or int(nodo.get("num_episodes") or 0)
+        total = int(nodo.get("num_episodes") or 0)
+        if total > 0:
+            n = min(n, total)  # MAL no admite más vistos que episodios: si se enviara más, se quedaría en el total y volvería a «diferir» siempre
         return {"num_watched_episodes": n} if n > 0 else {}
     cap, vol = int(item.get("episodios_vistos") or 0), int(item.get("tomos_leidos") or 0)
     if cap <= 0 and completado:
         cap = _entero(item.get("episodios")) or int(nodo.get("num_chapters") or 0)
     if vol <= 0 and completado:
         vol = _entero(item.get("tomos")) or int(nodo.get("num_volumes") or 0)
+    if int(nodo.get("num_chapters") or 0) > 0:
+        cap = min(cap, int(nodo["num_chapters"]))
+    if int(nodo.get("num_volumes") or 0) > 0:
+        vol = min(vol, int(nodo["num_volumes"]))
     out = {}
     if cap > 0:
         out["num_chapters_read"] = cap
@@ -333,6 +340,28 @@ def _nombres_mal(nodo: dict) -> list:
 
 
 # ---------------------------------------------------------------- decisión por entrada
+def _valores_mal(ls: dict) -> dict:
+    return {"status": ls.get("status"), "num_watched_episodes": int(ls.get("num_episodes_watched") or 0),
+            "num_chapters_read": int(ls.get("num_chapters_read") or 0), "num_volumes_read": int(ls.get("num_volumes_read") or 0),
+            "is_rewatching": bool(ls.get("is_rewatching"))}
+
+
+def diferencias(cuerpo: dict, ls: dict) -> dict:
+    """Solo lo que de verdad cambiaría en MAL: los campos del cuerpo cuyo valor actual en `list_status` es distinto. Vacío = no hay nada que enviar."""
+    actual = _valores_mal(ls)
+    return {k: v for k, v in cuerpo.items() if actual.get(k) != v}
+
+
+
+
+def _sin_efecto(resp: dict, antes: dict, enviado: dict) -> bool:
+    """¿La respuesta del PATCH (el list_status ya guardado) deja todo exactamente como estaba?"""
+    if not isinstance(resp, dict) or not resp:
+        return False
+    despues = _valores_mal(resp)
+    return all(despues.get(k) == antes.get(k) for k in enviado)
+
+
 def decidir(tipo: str, item: dict, ls: dict, nodo=None):
     """Compara una entrada de AniMag con su list_status de MAL. → ('igual'|'push'|'pull', datos).
     Gana el lado actualizado más recientemente (actualizado_en de AniMag vs updated_at de MAL) y solo cambia estado y progreso."""
@@ -340,18 +369,17 @@ def decidir(tipo: str, item: dict, ls: dict, nodo=None):
     n_mal = int(ls.get("num_episodes_watched" if tipo == "anime" else "num_volumes_read") or 0)
     cap_mal = int(ls.get("num_chapters_read") or 0)
     cuerpo = _cuerpo_push(tipo, item, nodo, ls)
-    valores_mal = {"status": ls.get("status"), "num_watched_episodes": int(ls.get("num_episodes_watched") or 0),
-                   "num_chapters_read": cap_mal, "num_volumes_read": int(ls.get("num_volumes_read") or 0),
-                   "is_rewatching": bool(ls.get("is_rewatching"))}
+    valores_mal = _valores_mal(ls)
+    dif = diferencias(cuerpo, ls)  # lo único que habría que enviar; si no hay diferencias, jamás se hace PATCH
     if _sin_emitir(item, nodo):  # no ha salido: MAL no puede tenerla como completed/watching; se corrige sin mirar fechas y nunca se importa ese estado
-        return ("push", cuerpo) if ls.get("status") != _PROGRESO_A_MAL[tipo]["Pendiente"] else ("igual", None)
-    push_dif = any(valores_mal.get(k) != v for k, v in cuerpo.items())
+        return ("push", dif) if dif else ("igual", None)
+    push_dif = bool(dif)
     # Reparación: terminado en ambos lados pero MAL con el contador a 0 (quedó así tras una sincronización antigua) y AniMag sabe el total:
     # se corrige en MAL sin mirar fechas (la subida errónea hizo que MAL pareciera «más reciente»).
     claves = ["num_watched_episodes"] if tipo == "anime" else ["num_chapters_read", "num_volumes_read"]
     if (item.get("progreso") == "Completado" and ls.get("status") == "completed"
-            and any(k in cuerpo and valores_mal[k] == 0 for k in claves)):
-        return "push", cuerpo
+            and any(k in dif and valores_mal[k] == 0 for k in claves)):
+        return "push", dif
 
     pull = {"progreso": mal_prog}
     mal_rew = tipo == "anime" and bool(ls.get("is_rewatching")) and mal_prog == "Completado"
@@ -367,6 +395,10 @@ def decidir(tipo: str, item: dict, ls: dict, nodo=None):
                 pull["tomos_leidos"] = n_mal
             if cap_mal > 0 or int(item.get("episodios_vistos") or 0) == 0:
                 pull["vistos"] = cap_mal
+    if mal_prog == "Completado" and tipo == "anime" and not mal_rew and pull.get("vistos") is not None:  # completado en MAL: todos los episodios vistos
+        total = int(ls.get("_total") or 0)
+        if total:
+            pull["vistos"] = max(pull["vistos"], total)
     efectivo = _contadores(tipo, item, nodo)  # lo que AniMag realmente lleva (un «Completado» con contador vacío vale el total)
     ev = efectivo.get("num_watched_episodes" if tipo == "anime" else "num_chapters_read", 0)
     tv = efectivo.get("num_volumes_read", 0)
@@ -376,12 +408,8 @@ def decidir(tipo: str, item: dict, ls: dict, nodo=None):
 
     f_mal, f_loc = _fecha(ls.get("updated_at")), _fecha(item.get("actualizado_en"))
     if f_loc and (not f_mal or f_loc > f_mal):
-        return ("push", cuerpo) if push_dif else ("igual", None)
+        return ("push", dif) if dif else ("igual", None)
     if pull_dif:
-        if mal_prog == "Completado" and tipo == "anime" and not mal_rew:  # completado en MAL: todos los episodios vistos
-            total = int(ls.get("_total") or 0)
-            if total:
-                pull["vistos"] = max(pull.get("vistos") or 0, total)
         return "pull", {**pull, "fecha": _iso_utc(f_mal) if f_mal else None}
     return "igual", None
 
@@ -729,10 +757,19 @@ async def sincronizar(client, tipos: list, uploads: Path, optimizar_portada, ava
                         db.aplicar_estado_mal(item["clase"], item["id"], datos["progreso"], datos.get("vistos"),
                                               datos.get("tomos_leidos"), datos.get("fecha"), datos.get("reviendo"))
                 elif accion == "push":
-                    res["actualizados_mal"] += 1
-                    res["detalle"].append(f"AniMag → MAL: {item['nombre']}")
-                    if not simular:
-                        await actualizar_en_mal(client, tipo, mid, datos)
+                    antes = _valores_mal(ls)
+                    cambio = ", ".join(f"{k} {antes.get(k)}→{v}" for k, v in datos.items())
+                    if simular:
+                        res["actualizados_mal"] += 1
+                        res["detalle"].append(f"AniMag → MAL: {item['nombre']} ({cambio})")
+                    else:
+                        resp = await actualizar_en_mal(client, tipo, mid, datos)
+                        if _sin_efecto(resp, antes, datos):  # MAL contestó 200 pero dejó todo igual (p. ej. recorta al total): no cuenta como actualizado
+                            res["sin_cambios"] += 1
+                            res["detalle"].append(f"MAL no cambió nada: {item['nombre']} ({cambio})")
+                        else:
+                            res["actualizados_mal"] += 1
+                            res["detalle"].append(f"AniMag → MAL: {item['nombre']} ({cambio})")
                 else:
                     res["sin_cambios"] += 1
             except MalNoConectado:
