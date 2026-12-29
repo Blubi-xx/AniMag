@@ -98,7 +98,7 @@ async def _auditar(args, tipos, sesion):
             print(f"[{tipo}] revisadas {r['revisadas']} entradas con mal_id" + (f" ({r['sin_datos']} sin poder verificar)" if r["sin_datos"] else "") + f": {len(r['sospechosas'])} sospechosas")
             for it, motivos, sugerida, nodo in r["sospechosas"]:
                 total += 1
-                print(f"\n  ⚠ «{it['nombre']}»  (obra «{it['obra_nombre']}»)  mal_id={it['mal_id']} → MAL: {nodo.get('title')}")
+                print(f"\n  ⚠ temporada «{it['nombre']}»  · obra «{it['obra_nombre']}»  · mal_id={it['mal_id']} → MAL: {nodo.get('title')}")
                 for m in motivos:
                     print(f"      - {m}")
                 if sugerida:

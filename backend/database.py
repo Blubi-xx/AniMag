@@ -265,9 +265,18 @@ def _guardar_obra(conn, datos, permitir_repetida=False):
         if repetida:
             raise ValueError(f"«{nombre}» ya está en tu biblioteca.")
 
-    existe = obra_id and conn.execute("SELECT id FROM obras WHERE id = ?", (obra_id,)).fetchone()
+    existe = obra_id and conn.execute("SELECT id, nombre FROM obras WHERE id = ?", (obra_id,)).fetchone()
     if existe:
+        anterior = existe["nombre"] or ""
         conn.execute("UPDATE obras SET nombre = ? WHERE id = ?", (nombre, obra_id))
+        if anterior and anterior != nombre:
+            # las entradas llevan el nombre de la obra («Obra», «Obra T-2», «Obra Parte 2»): se renombran con ella (sin tocar fechas ni progreso)
+            for t in conn.execute("SELECT id, nombre FROM temporadas WHERE obra_id = ?", (obra_id,)).fetchall():
+                n = t["nombre"] or ""
+                if n.lower() == anterior.lower():
+                    conn.execute("UPDATE temporadas SET nombre = ? WHERE id = ?", (nombre, t["id"]))
+                elif n.lower().startswith(anterior.lower() + " "):
+                    conn.execute("UPDATE temporadas SET nombre = ? WHERE id = ?", (nombre + n[len(anterior):], t["id"]))
     else:
         obra_id = obra_id or _nuevo_id()
         orden = datos.get("orden")
