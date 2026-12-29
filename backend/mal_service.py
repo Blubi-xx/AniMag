@@ -46,6 +46,10 @@ class MalError(Exception):
     pass
 
 
+class MalNoEncontrado(MalError):
+    """MAL no tiene esa ficha (404): doujinshis sin catalogar, ids borrados…"""
+
+
 class MalNoConectado(MalError):
     pass
 
@@ -224,7 +228,8 @@ async def _api(client, metodo: str, url: str, *, params=None, datos=None, reinte
 async def lista_mal(client, tipo: str, progreso=None):
     """Toda la lista del usuario (`animelist` o `mangalist`): páginas de 100 recorriendo paging.next, la más reciente primero."""
     url = f"{API}/users/@me/{'animelist' if tipo == 'anime' else 'mangalist'}"
-    params = {"fields": _CAMPOS_LISTA[tipo], "sort": "list_updated_at", "limit": 100}
+    # nsfw=true: sin él MAL OMITE de la lista las entradas clasificadas Rx / para adultos, y AniMag las daría de alta en cada pasada
+    params = {"fields": _CAMPOS_LISTA[tipo], "sort": "list_updated_at", "limit": 100, "nsfw": "true"}
     entradas = []
     while url:
         r = await _api(client, "GET", url, params=params)
@@ -238,6 +243,8 @@ async def lista_mal(client, tipo: str, progreso=None):
         if progreso:
             progreso(len(entradas))
         url, params = (j.get("paging") or {}).get("next"), None  # next ya trae todos los parámetros
+        if url and "nsfw=" not in url:
+            url += ("&" if "?" in url else "?") + "nsfw=true"
     return entradas
 
 
@@ -309,6 +316,8 @@ async def actualizar_en_mal(client, tipo: str, mal_id: int, cuerpo: dict):
     ruta = f"{API}/{'anime' if tipo == 'anime' else 'manga'}/{int(mal_id)}/my_list_status"
     datos = {k: ("true" if v is True else "false" if v is False else v) for k, v in cuerpo.items()}  # el formulario de MAL quiere true/false
     r = await _api(client, "PATCH", ruta, datos=datos)  # application/x-www-form-urlencoded
+    if r.status_code == 404:
+        raise MalNoEncontrado(f"MAL no tiene la ficha {mal_id}")
     if r.status_code != 200:
         raise MalError(f"MAL devolvió {r.status_code} al actualizar {mal_id}")
     return r.json()
@@ -461,7 +470,7 @@ async def _buscar_en_mal(client, tipo: str, nombre: str):
     """Plan B (solo con sesión): /anime?q= o /manga?q= de MAL; se acepta un título casi idéntico."""
     import musica_service as ms
     try:
-        r = await _api(client, "GET", f"{API}/{tipo}", params={"q": nombre[:64], "limit": 8, "fields": "alternative_titles"})
+        r = await _api(client, "GET", f"{API}/{tipo}", params={"q": nombre[:64], "limit": 8, "fields": "alternative_titles", "nsfw": "true"})
         if r.status_code != 200:
             return None
         datos = r.json().get("data") or []
@@ -703,7 +712,7 @@ async def sincronizar(client, tipos: list, uploads: Path, optimizar_portada, ava
     títulos en inglés, japonés y sinónimos) y se le asigna su mal_id; 3) si es nueva pero su franquicia ya existe, entra como una temporada más
     de esa Obra; 4) solo si la franquicia es nueva se crea una Obra. Nunca se envía puntuación ni nada privado."""
     avance = avance or (lambda *_: None)
-    res = {"actualizados_mal": 0, "actualizados_animag": 0, "nuevos": 0, "vinculados": 0, "sin_cambios": 0, "errores": 0, "detalle": [], "nuevas_entradas": []}
+    res = {"actualizados_mal": 0, "actualizados_animag": 0, "nuevos": 0, "vinculados": 0, "sin_cambios": 0, "errores": 0, "detalle": [], "nuevas_entradas": [], "no_encontrados": [], "omitidos_sin_ficha": 0}
     await token_valido(client)  # falla pronto si no hay sesión
     for tipo in tipos:
         avance(f"Leyendo tu lista de {tipo} en MAL…")
@@ -779,23 +788,35 @@ async def sincronizar(client, tipos: list, uploads: Path, optimizar_portada, ava
                 print(f"[MAL aviso] «{nodo.get('title')}»: {type(ex).__name__}: {ex}")
         # AniMag → MAL: lo que está vinculado y MAL no tiene en su lista (la lista devuelta cubre toda la cuenta)
         en_mal = {int((e.get("node") or {}).get("id") or 0) for e in entradas}
+        ausentes = db.obtener_ajuste("mal_no_encontrados", {}) or {}
+        caducan = time.time() - 30 * 86400  # una ficha que MAL no tenía se vuelve a probar al cabo de 30 días
+        ausentes = {k: v for k, v in ausentes.items() if float(v) > caducan}
         for item in items:
             mid = item.get("mal_id")
             if not mid or int(mid) in en_mal:
                 continue
+            clave = f"{tipo}:{int(mid)}"
+            if clave in ausentes:
+                res["omitidos_sin_ficha"] += 1
+                continue
             try:
                 cuerpo = _cuerpo_push(tipo, item)
-                res["actualizados_mal"] += 1
-                res["detalle"].append(f"AniMag → MAL (alta): {item['nombre']}")
                 avance(f"Subiendo a MAL: {item['nombre']}")
                 if not simular:
                     await actualizar_en_mal(client, tipo, mid, cuerpo)
+                res["actualizados_mal"] += 1
+                res["detalle"].append(f"AniMag → MAL (alta): {item['nombre']}")
             except MalNoConectado:
                 raise
+            except MalNoEncontrado:  # no es una actualización ni un error: esa ficha no existe en MAL; no se reintenta en cada pasada
+                res["no_encontrados"].append(f"{item['nombre']} (MAL {mid})")
+                res["detalle"].append(f"Sin ficha en MAL (404): {item['nombre']} (MAL {mid}) — revisa su MAL ID o déjalo vacío")
+                ausentes[clave] = time.time()
             except Exception as ex:  # noqa: BLE001
-                res["actualizados_mal"] -= 1
                 res["errores"] += 1
                 print(f"[MAL aviso] «{item['nombre']}»: {type(ex).__name__}: {ex}")
+        if not simular:
+            db.guardar_ajuste("mal_no_encontrados", ausentes)
     if not simular:
         db.guardar_ajuste("mal_ultima_sync", {"fecha": datetime.utcnow().isoformat(), **{k: res[k] for k in ("actualizados_mal", "actualizados_animag", "nuevos", "vinculados", "errores")}})
     return res

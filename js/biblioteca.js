@@ -264,6 +264,7 @@
         <div><span>Actualizados en AniMag</span><b>${r.actualizados_animag}</b></div>
         <div><span>Nuevos importados</span><b>${r.nuevos}</b></div></div>
         ${r.errores ? `<p class="suave">${r.errores} entrada(s) dieron error (ver la consola del servidor).</p>` : ''}
+        ${(r.no_encontrados || []).length ? `<p class="suave">Sin ficha en MAL (no se reintentarán durante 30 días): ${esc(r.no_encontrados.slice(0, 6).join(', '))}${r.no_encontrados.length > 6 ? ` y ${r.no_encontrados.length - 6} más` : ''}. Corrige su MAL ID en la ficha o bórralo.</p>` : ''}
         ${r.completando ? `<p class="suave">Completando en segundo plano la ficha, la portada y los OPs/EDs de ${r.completando} entrada(s) nueva(s): aparecerán en unos minutos.</p>` : ''}
         ${(r.finalizados || []).length ? `<p class="suave">Pasaron a finalizado: ${esc(r.finalizados.join(', '))}.</p>` : ''}`, cerrar);
       recargar().catch(() => {});
