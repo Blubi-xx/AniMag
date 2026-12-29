@@ -45,7 +45,8 @@
     const hechos = Math.max(0, Number(temp[campo]) || 0);
     const hechosTope = total ? Math.min(hechos, total) : hechos;
     const etiqueta = `<span class="etq">${etq}</span>`;
-    if (temp.progreso === 'Viendo') {
+    // un re-visionado (anime «Completado» que se vuelve a ver) lleva el episodio actual como si estuviera «Viendo»
+    if (temp.progreso === 'Viendo' || (temp.reviendo && campo === 'episodios_vistos')) {
       return `<div class="field">${etiqueta}<div class="contador">
         <input class="input" type="number" min="0" ${total ? `max="${total}"` : ''} step="1" value="${hechosTope}" data-campo="${campo}"
           aria-label="${etq} ${esAnime ? 'vistos' : 'leídos'}">
@@ -74,8 +75,9 @@
     const completa = Boolean(total) && n >= total;
     colaVistos = colaVistos.then(async () => {
       try {
-        temp = await API.guardarTemporada(obra.id, { id: temp.id, [campo]: n, ...(completa ? { progreso: 'Completado' } : {}) });
-        if (completa) { verFicha(); aviso('¡Completado!'); }
+        const terminaRevision = completa && temp.reviendo; // llegar al final del re-visionado lo da por terminado
+        temp = await API.guardarTemporada(obra.id, { id: temp.id, [campo]: n, ...(terminaRevision ? { reviendo: false } : completa ? { progreso: 'Completado' } : {}) });
+        if (completa) { verFicha(); aviso(terminaRevision ? 'Re-visionado terminado.' : '¡Completado!'); }
       } catch (err) { aviso(err.message, true); }
     });
   }
@@ -147,7 +149,7 @@
           <section class="panel">
             <h2>Mi calificación</h2>
             <div class="campos">
-              <div class="field"><span class="etq">Progreso</span>${insignia(temp.progreso, obra.tipo_obra)}</div>
+              <div class="field"><span class="etq">Progreso</span>${insignia(temp.progreso, obra.tipo_obra)}${temp.reviendo ? ' <span class="badge">Reviendo</span>' : ''}</div>
               ${dato('Plataforma', (temp.plataformas || []).join(', '))}
               <div class="ancho">${C.ATRIBUTOS.map((a) => {
                 const v = Number(temp.atributos?.[a]) || 0;
@@ -273,6 +275,8 @@
             <h2>Mi calificación</h2>
             <div class="campos">
               ${desplegable('progreso', 'Progreso', ['Completado', 'Viendo', 'Pendiente', 'En pausa', 'Dropeado'], d.progreso, false)}
+              ${esAnime ? `<div class="field"><label class="chip" title="Solo para animes Completados que vuelves a ver: el contador de episodios pasa a ser el actual y MAL lo mostrará como «re-watching»">
+                <input type="checkbox" name="reviendo" ${d.reviendo ? 'checked' : ''}>Reviendo (segundo visionado)</label></div>` : ''}
               <div class="field ancho"><span class="etq">Plataformas</span><div class="chips">
                 ${PLATAFORMAS.map((p) => `<label class="chip"><input type="checkbox" name="plataforma" value="${p}" ${d.plataformas?.includes(p) ? 'checked' : ''}>${p}</label>`).join('')}
                 <input class="input otra-plataforma" name="otra" value="${esc(otras.join(', '))}" placeholder="Otra plataforma" aria-label="Otra plataforma">
@@ -527,6 +531,7 @@
       const malId = Math.floor(Number(v('mal_id')));
       if (v('mal_id') && !(malId > 0)) return aviso('MAL ID: escribe un número entero positivo o déjalo vacío.', true);
       datos.mal_id = v('mal_id') ? malId : 0;
+      datos.reviendo = esAnime && datos.progreso === 'Completado' && f.get('reviendo') === 'on';
       if (esAnime) datos.duracion = v('duracion');
       else { datos.editorial_espana = v('editorial_espana'); datos.tomos = v('tomos'); }
       if (esAnime) {

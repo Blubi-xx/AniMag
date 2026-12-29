@@ -125,6 +125,7 @@ class TemporadaIn(BaseModel):
     estrellas: Optional[float] = None
     temas_extra: Optional[dict] = None
     mal_id: Optional[int] = None
+    reviendo: Optional[bool] = None
 
 
 class OrdenIn(BaseModel):
@@ -398,6 +399,8 @@ def _redirect_mal(request: Request) -> str:
 
 
 _sync_mal = {"estado": "inactivo", "mensaje": "", "resultado": None, "error": "", "inicio": 0.0}
+_completando = {"activa": False, "total": 0, "hechas": 0, "temas": 0}  # relleno en segundo plano de las entradas nuevas
+_tareas_fondo = set()  # referencias para que el recolector no cancele las tareas en marcha
 
 
 @app.get("/api/mal/estado")
@@ -469,6 +472,12 @@ async def _tarea_sync_mal(tipos: list):
 
             res = await mal_service.sincronizar(client, tipos, UPLOADS_DIR, _optimizar_portada, avance)
         res["finalizados"] = [c["nombre"] for c in cambios]
+        nuevas = res.pop("nuevas_entradas", [])
+        res["completando"] = len(nuevas)
+        if nuevas:  # portada, sinopsis en español, creador y OPs/EDs de lo recién importado, sin hacer esperar a la sincronización
+            tarea = asyncio.create_task(mal_service.completar_nuevas(nuevas, UPLOADS_DIR, _optimizar_portada, _completando))
+            _tareas_fondo.add(tarea)
+            tarea.add_done_callback(_tareas_fondo.discard)
         _sync_mal.update(estado="terminado", mensaje="Listo", resultado=res)
     except mal_service.MalError as e:
         _sync_mal.update(estado="error", error=str(e), mensaje="")
@@ -494,7 +503,7 @@ async def api_sync_mal(body: SyncMalIn, request: Request):
 
 @app.get("/api/sync/mal/estado")
 def api_sync_mal_estado():
-    return {k: _sync_mal[k] for k in ("estado", "mensaje", "resultado", "error")}
+    return {**{k: _sync_mal[k] for k in ("estado", "mensaje", "resultado", "error")}, "completando": _completando}
 
 
 @app.post("/api/emision/comprobar")

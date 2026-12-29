@@ -32,6 +32,8 @@ async def _principal(args):
     db.init_db()  # añade las columnas que falten
     tipos = ["anime", "manga"] if args.solo == "ambos" else [args.solo]
     sesion = bool(db.obtener_ajuste("mal_auth"))
+    if args.auditar:
+        return await _auditar(args, tipos, sesion)
     if not sesion:
         print("Aviso: sin sesión de MAL (conéctala desde la web); solo se usará AniList.")
     if not args.simular:
@@ -79,10 +81,36 @@ async def _principal(args):
     print(f"\nVinculadas {vinculados} de {total} entradas sin mal_id{' (simulación: no se guardó nada)' if args.simular else ''}.")
 
 
+async def _auditar(args, tipos, sesion):
+    """Solo lectura: lista las entradas cuyo mal_id parece de OTRA temporada (T-1 con el id de la T-3…)."""
+    if not sesion:
+        print("Aviso: sin sesión de MAL; solo se comprobarán los mal_id que no necesiten consultar su ficha en MAL.")
+    total = 0
+    async with ms.cliente_http(15.0, 10.0) as client:
+        for tipo in tipos:
+            nodos = {}
+            if sesion:
+                try:
+                    nodos = {int(e["node"]["id"]): e["node"] for e in await mal.lista_mal(client, tipo) if (e.get("node") or {}).get("id")}
+                except mal.MalError as ex:
+                    print(f"[{tipo}] no se pudo leer tu lista de MAL: {ex}")
+            r = await mal.auditar(client, tipo, nodos, sesion)
+            print(f"[{tipo}] revisadas {r['revisadas']} entradas con mal_id" + (f" ({r['sin_datos']} sin poder verificar)" if r["sin_datos"] else "") + f": {len(r['sospechosas'])} sospechosas")
+            for it, motivos, sugerida, nodo in r["sospechosas"]:
+                total += 1
+                print(f"\n  ⚠ «{it['nombre']}»  (obra «{it['obra_nombre']}»)  mal_id={it['mal_id']} → MAL: {nodo.get('title')}")
+                for m in motivos:
+                    print(f"      - {m}")
+                if sugerida:
+                    print(f"      → ese id parece de «{sugerida['nombre']}» (mal_id actual: {sugerida.get('mal_id') or 'ninguno'})")
+    print(f"\n{total} entradas sospechosas. Corrígelas en la ficha (modo edición → MAL ID); este modo no modifica nada.")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Rellena el mal_id de las entradas de AniMag.")
     ap.add_argument("--simular", action="store_true", help="no guarda nada, solo muestra lo que haría")
     ap.add_argument("--solo", choices=["anime", "manga", "ambos"], default="ambos")
+    ap.add_argument("--auditar", action="store_true", help="solo lectura: lista los mal_id sospechosos (temporada cruzada, nombre distinto, sin emitir)")
     ap.add_argument("--reparar", action="store_true", help="fusiona las Obras sueltas creadas por una importación anterior de MAL")
     ap.add_argument("--desde", help="con --reparar: solo obras creadas desde esa fecha (AAAA-MM-DD)")
     ap.add_argument("--db", help="ruta de animag.db (por defecto la del backend)")
