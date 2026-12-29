@@ -46,7 +46,7 @@ def _lista(valor) -> list:
 
 def temporadas_pendientes(conn) -> list:
     filas = conn.execute(
-        "SELECT t.id, t.nombre, t.openings, t.endings, o.nombre AS obra "
+        "SELECT t.id, t.nombre, t.openings, t.endings, t.mal_id, o.nombre AS obra "
         "FROM temporadas t JOIN obras o ON o.id = t.obra_id "
         "WHERE LOWER(o.tipo_obra) = 'anime' ORDER BY o.creado_en, t.rowid"
     ).fetchall()
@@ -67,7 +67,7 @@ def construir(temas: dict):
 
 
 async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print, jikan=True) -> dict:
-    resumen = {"revisadas": 0, "rellenadas": 0, "sin_coincidencia": [], "sin_temas": [], "dudosas": [], "sin_emitir": [], "animethemes": 0, "anisongdb": 0, "jikan": 0}
+    resumen = {"revisadas": 0, "rellenadas": 0, "sin_coincidencia": [], "sin_temas": [], "dudosas": [], "sin_emitir": [], "animethemes": 0, "anisongdb": 0, "jikan": 0, "mal_web": 0}
     pendientes = temporadas_pendientes(conn)
     salida(f"{len(pendientes)} temporada(s) de anime sin openings ni endings.")
     for i, f in enumerate(pendientes, 1):
@@ -76,7 +76,7 @@ async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print, jikan
         if not nombre:
             continue
         try:  # T-X/Parte X → id de MyAnimeList (AniList/Jikan) → AnisongDB → AnimeThemes por id y por texto; sin temas de Jikan
-            t = await ms.temas_anime(cliente, nombre, jikan=jikan)
+            t = await ms.temas_anime(cliente, nombre, jikan=jikan, mal_id=f["mal_id"])
         except Exception as e:  # una consulta fallida no detiene el resto
             salida(f"[{i}/{len(pendientes)}] {nombre}: error ({type(e).__name__}: {e})")
             resumen["sin_coincidencia"].append(nombre)
@@ -104,6 +104,8 @@ async def rellenar(conn, cliente, simular=False, minimo=0.6, salida=print, jikan
             resumen["anisongdb"] += 1
         elif t["fuente"] == "jikan":
             resumen["jikan"] += 1
+        elif t["fuente"] == "mal_web":
+            resumen["mal_web"] += 1
         con_url = sum(1 for v in extra.values() if v.get("url"))
         salida(f"[{i}/{len(pendientes)}] {nombre} ← «{t['anime']}» [{t['fuente']}]: {len(openings)} OP, {len(endings)} ED, {con_url} con vídeo directo")
         if not simular:
@@ -148,7 +150,7 @@ async def _principal(args):
     finally:
         conn.close()
     print("\n— Resumen —" + (" (simulación: no se ha guardado nada)" if args.simular else ""))
-    print(f"Revisadas: {r['revisadas']} · Rellenadas: {r['rellenadas']} (AnisongDB: {r['anisongdb']} · AnimeThemes: {r['animethemes']} · Jikan: {r['jikan']})")
+    print(f"Revisadas: {r['revisadas']} · Rellenadas: {r['rellenadas']} (AnisongDB: {r['anisongdb']} · AnimeThemes: {r['animethemes']} · Jikan: {r['jikan']} · Ficha MAL: {r['mal_web']})")
     for titulo, clave in (("No encontradas en ninguna fuente", "sin_coincidencia"), ("Sin temas", "sin_temas"),
                           (ms.SIN_EMITIR, "sin_emitir"),
                           ("Coincidencia dudosa (omitidas; rellénalas a mano)", "dudosas")):

@@ -1822,6 +1822,46 @@ async def _get_jikan(client, ruta: str, params=None):
         return None
 
 
+_RE_CABECERA_TEMAS = re.compile(r"<h2[^>]*>\s*(Opening|Ending)\s+Themes?\s*</h2>|>\s*(Opening|Ending)\s+Theme\s*<", re.I)
+
+
+def extraer_temas_ficha_mal(html: str) -> dict:
+    """Líneas crudas de «Opening Theme» y «Ending Theme» de la ficha web de MyAnimeList (p. ej. «1: "Inori no Uta" by Yuiko Oohara (eps 1-12)»).
+    Sirve con el marcado antiguo (una celda de texto) y con el nuevo (un <span> por título, artista y episodios)."""
+    import html as _html
+    salida = {"openings": [], "endings": []}
+    cabeceras = [(m.start(), m.end(), (m.group(1) or m.group(2)).lower()) for m in _RE_CABECERA_TEMAS.finditer(html or "")]
+    for i, (ini, fin, clase) in enumerate(cabeceras):
+        destino = "openings" if clase == "opening" else "endings"
+        if salida[destino]:
+            continue
+        cierre = html.find("</table>", fin)
+        limite = min([x for x in (cierre if cierre > 0 else len(html), cabeceras[i + 1][0] if i + 1 < len(cabeceras) else len(html)) if x > fin] or [len(html)])
+        trozo = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", html[fin:limite])
+        trozo = re.sub(r"(?i)</tr>|<br\s*/?>|</td>|</div>|</li>|</p>", "\n", trozo)
+        trozo = _html.unescape(re.sub(r"<[^>]+>", " ", trozo))
+        for linea in trozo.split("\n"):
+            linea = re.sub(r"\s+", " ", linea).strip()
+            if re.search(r"\sby\s", linea) and 3 < len(linea) < 300 and linea not in salida[destino]:
+                salida[destino].append(linea)
+    return salida
+
+
+async def temas_ficha_mal(client, mal_id, nombre: str = ""):
+    """Respaldo cuando AnisongDB y AnimeThemes no dan temas: GET ligero a https://myanimelist.net/anime/{mal_id} (IPv4 con cliente_http) y
+    lectura de sus secciones Opening/Ending Theme. Se guardan como texto limpio (título y artista), sin vídeo. → {anime, parecido, fuente, openings, endings} | None"""
+    r = await client.get(f"https://myanimelist.net/anime/{int(mal_id)}", follow_redirects=True)
+    if r.status_code != 200:
+        _dbg(f"ficha MAL {mal_id}: HTTP {r.status_code}")
+        return None
+    crudos = extraer_temas_ficha_mal(getattr(r, "text", "") or "")
+    t = temas_de_jikan({"openings": crudos["openings"], "endings": crudos["endings"]})  # misma limpieza que los temas de Jikan
+    _dbg(f"ficha MAL {mal_id} → {len(t['openings'])} OP, {len(t['endings'])} ED")
+    if not t["openings"] and not t["endings"]:
+        return None
+    return {"anime": nombre, "parecido": 1.0, "fuente": "mal_web", **t}
+
+
 async def temas_jikan(client, nombre: str, info=None):
     """Openings y endings oficiales de MyAnimeList vía Jikan (título y artista, sin vídeo). Con el mal_id ya resuelto va directo
     a GET /anime/{mal_id}/themes; si no, busca el anime por nombre. → {anime, parecido, openings, endings} | None"""
@@ -1861,7 +1901,7 @@ def _sin_emitir(nombre: str, info: dict) -> dict:
             "openings": [], "endings": [], "estado": SIN_EMITIR}
 
 
-async def temas_anime(client, nombre: str, jikan: bool = True):
+async def temas_anime(client, nombre: str, jikan: bool = True, mal_id=None):
     """Temas oficiales de un anime. Pipeline: normaliza «T-2»/«Parte 2» → resuelve el id de MyAnimeList y los títulos oficiales
     (AniList / Jikan) → AnisongDB (vídeo TV .webm) → AnimeThemes por id de MyAnimeList y, si no, por texto limpio con fuzzy →
     (jikan=True) temas de Jikan sin url. Si el anime aún no se emite devuelve {'fuente': 'sin_emitir', 'estado': SIN_EMITIR}
@@ -1871,6 +1911,8 @@ async def temas_anime(client, nombre: str, jikan: bool = True):
     except Exception as e:
         print(f"[Música aviso] info_anime «{nombre}»: {type(e).__name__}: {e}")
         info = {"n": numero_temporada(nombre), "parte": numero_parte(nombre), "oficiales": [], "consultas": [nombre], "resuelto": True}
+    if mal_id and not info.get("mal_id"):
+        info["mal_id"] = int(mal_id)  # ya conocido (vinculado o venido de MAL): no hace falta resolverlo
     if info.get("estado") == "NOT_YET_RELEASED":
         return _sin_emitir(nombre, info)
     try:
@@ -1888,7 +1930,16 @@ async def temas_anime(client, nombre: str, jikan: bool = True):
     if a:
         nombres = [a.get("name")] + [x.get("text") for x in _sinonimos(a)]
         parecido = max((_sim(anime_base(nombre), x) for x in nombres if x), default=0.0)
-        return {"anime": a.get("name") or nombre, "parecido": parecido, "fuente": "animethemes", **temas_de_anime(a)}
+        resultado = {"anime": a.get("name") or nombre, "parecido": parecido, "fuente": "animethemes", **temas_de_anime(a)}
+        if resultado["openings"] or resultado["endings"]:
+            return resultado
+    if info.get("mal_id"):  # AnisongDB y AnimeThemes sin temas: la propia ficha web de MyAnimeList (texto, sin vídeo; no depende de Jikan)
+        try:
+            r = await temas_ficha_mal(client, info["mal_id"], (info.get("oficiales") or [nombre])[0])
+            if r:
+                return r
+        except Exception as e:
+            print(f"[Música aviso] ficha de MAL {info['mal_id']}: {type(e).__name__}: {e}")
     if jikan:  # sin Cloudflare y con el mal_id ya resuelto: título y artista de los OP/ED (sin vídeo)
         try:
             r = await temas_jikan(client, nombre, info)

@@ -1016,7 +1016,12 @@ def _metadatos_mal(tipo: str, nodo: dict) -> dict:
         if ss.get("season") in _ESTACIONES_ES and ss.get("year"):
             d["temporada_emision"] = f"{_ESTACIONES_ES[ss['season']]} {ss['year']}"
         dia = _DIAS_ES.get(str((nodo.get("broadcast") or {}).get("day_of_the_week") or "").lower())
-        if dia and nodo.get("status") == "currently_airing":
+        if not dia and len(str(nodo.get("start_date") or "")) == 10:  # películas, OVAs y especiales no traen broadcast: el día en que se estrenó
+            try:
+                dia = list(_DIAS_ES.values())[datetime.strptime(nodo["start_date"], "%Y-%m-%d").weekday()]
+            except ValueError:
+                dia = ""
+        if dia:
             d["dia_emision"] = dia
         seg = int(nodo.get("average_episode_duration") or 0)
         if seg >= 60:
@@ -1146,7 +1151,7 @@ async def completar_entrada(client, e: dict, uploads: Path, optimizar, con_temas
         try:
             import musica_service as ms
             import rellenar_temas as rt
-            t = await ms.temas_anime(client, e["nombre"])
+            t = await ms.temas_anime(client, e["nombre"], mal_id=e["mal_id"])
             if t and t.get("fuente") != "sin_emitir" and t.get("parecido", 0) >= 0.6:
                 openings, endings, extra = rt.construir(t)
                 if openings or endings:
