@@ -34,7 +34,8 @@
     PLATAFORMAS_MANGA: ['Físico', 'MangaOni', 'ManhwaWeb', 'InManga', 'MangaDex', 'Novel Cool'],
     GENEROS: ['Acción', 'Aventura', 'Comedia', 'Drama', 'Ecchi', 'Fantasía', 'Terror', 'Mahou Shoujo', 'Mecha', 'Música',
       'Deportes', 'Misterio', 'Psicológico', 'Romance', 'Ciencia ficción', 'Slice of life', 'Yuri', 'Yaoi', 'Gore', 'Hentai'],
-    PLATAFORMAS: ['Anime id', 'Netflix', 'Prime Video', 'AnimeFLV', 'AnimeFlash', 'AnimeFenix', 'AnimeMew', 'JKAnime', 'MonosChinos'],
+    PLATAFORMAS: ['Anime id', 'Netflix', 'Prime Video', 'AnimeFLV', 'AnimeFlash', 'AnimeFenix', 'AnimeMew', 'JKAnime', 'MonosChinos',
+      'Crunchyroll', 'AnimeAV1', 'Anime Online Ninja'],
   });
 
   // La lista de obras se pide muchas veces (cada página, cada autocompletado): peticiones iguales a la vez comparten una sola
@@ -42,11 +43,39 @@
   const cacheObras = new Map();
   const VIGENCIA_OBRAS = 20000;
 
+  /* fetch que nunca se queda colgado: si el servidor o Nginx cerraron una conexión keep-alive tras un rato de inactividad, la petición
+     muerta se corta a los `ms` ms (respetando una `signal` externa) en lugar de congelar la interfaz hasta recargar. */
+  const ESPERA_MS = 15000;
+  const ESPERA_LARGA_MS = 120000; // IA, noticias, búsquedas de música, importar / exportar, emisión, intercambio del código de MAL
+  const LENTAS = ['/api/ia', '/api/noticias', '/api/musica/', '/api/importar', '/api/exportar', '/api/emision/', '/api/mal/auth/codigo', '/api/portadas'];
+  async function fetchConEspera(url, opciones = {}, ms = ESPERA_MS) {
+    const ctrl = new AbortController();
+    const externa = opciones.signal;
+    if (externa) { if (externa.aborted) ctrl.abort(); else externa.addEventListener('abort', () => ctrl.abort(), { once: true }); }
+    const reloj = setTimeout(() => ctrl.abort(), ms);
+    try {
+      return await fetch(url, { ...opciones, signal: ctrl.signal });
+    } catch (err) {
+      if (err.name === 'AbortError' && !externa?.aborted) throw new Error('El servidor no responde. Vuelve a intentarlo en unos segundos.');
+      throw err;
+    } finally { clearTimeout(reloj); }
+  }
+
   async function req(url, opciones = {}) {
-    const res = await fetch(url, {
+    const ms = LENTAS.some((p) => url.startsWith(p)) ? ESPERA_LARGA_MS : ESPERA_MS;
+    const pedir = () => fetchConEspera(url, {
       headers: { 'Content-Type': 'application/json', ...(opciones.headers || {}) },
       ...opciones,
-    });
+    }, ms);
+    let res;
+    try {
+      res = await pedir();
+    } catch (err) {
+      // una lectura (GET) que falla por una conexión muerta se repite una vez con conexión nueva; los guardados no se repiten
+      const esLectura = !opciones.method || opciones.method === 'GET';
+      if (!esLectura || opciones.signal?.aborted) throw err;
+      res = await pedir();
+    }
     if (!res.ok) {
       let msg = `Error ${res.status}`;
       try {
@@ -116,7 +145,7 @@
   async function subirPortada(file) {
     const fd = new FormData();
     fd.append('archivo', file);
-    const res = await fetch('/api/portadas', { method: 'POST', body: fd });
+    const res = await fetchConEspera('/api/portadas', { method: 'POST', body: fd }, ESPERA_LARGA_MS);
     if (!res.ok) throw new Error('No se pudo subir la imagen al servidor.');
     const data = await res.json();
     return data.url;
@@ -237,7 +266,7 @@
   async function importarArchivo(archivo) {
     const form = new FormData();
     form.append('archivo', archivo, archivo.name || 'copia.json');
-    const res = await fetch('/api/importar/archivo', { method: 'POST', body: form }); // sin Content-Type: el navegador pone el boundary
+    const res = await fetchConEspera('/api/importar/archivo', { method: 'POST', body: form }, 15 * 60 * 1000); // sin Content-Type: el navegador pone el boundary
     if (!res.ok) {
       let msg = `Error ${res.status}`;
       if (res.status === 413) msg = 'El archivo es demasiado grande para el servidor (si hay un proxy delante, sube su límite: nginx client_max_body_size 200m).';
@@ -656,6 +685,7 @@
     subirPortada,
     obtenerNoticias,
     obtenerEstadisticas,
+    olvidarCache: () => cacheObras.clear(),
     obtenerVitrinas,
     obtenerTitulosCompletados,
     consultarIA,

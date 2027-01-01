@@ -43,16 +43,18 @@
       && (!estado.genero || API.generosDe(t).includes(API.claveGenero(estado.genero))));
   }
 
-  const progresosDe = (o) => o.temporadas.length ? [...new Set(o.temporadas.map((t) => t.progreso))] : [o.progreso_base];
+  // un anime / manga con Rewatch / Reread activo (y en «Viendo») muestra ese tag morado en lugar de «Viendo»; en pausa se ve «En pausa»
+  const progresosDe = (o) => o.temporadas.length ? [...new Set(o.temporadas.map((t) => (t.reviendo && t.progreso === 'Viendo' ? 'Rewatch' : t.progreso)))] : [o.progreso_base];
+  const badge = (p, tipo) => (p === 'Rewatch' ? `<span class="badge p-${tipo === 'manga' ? 'reread' : 'rewatch'}">${tipo === 'manga' ? 'Reread' : 'Rewatch'}</span>` : insignia(p, tipo));
 
   // un estado se ve siempre; el resto cuelga de un «N+» que los muestra u oculta
   function estadosHtml(o) {
     const todos = progresosDe(o);
     // sin estados extra, un hueco invisible reserva el sitio del «N+» para que todos los badges queden en columna
-    if (todos.length === 1) return `<span class="estados" style="display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">${insignia(todos[0], o.tipo_obra)}<span class="mas-estados" style="display:inline-block;flex:none;width:34px;text-align:center" aria-hidden="true"></span></span>`;
+    if (todos.length === 1) return `<span class="estados" style="display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">${badge(todos[0], o.tipo_obra)}<span class="mas-estados" style="display:inline-block;flex:none;width:34px;text-align:center" aria-hidden="true"></span></span>`;
     const abierta = desplegadas.has(o.id);
     const visibles = abierta ? todos : todos.slice(0, 1);
-    return `<span class="estados" style="display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">${visibles.map((p) => insignia(p, o.tipo_obra)).join('')}
+    return `<span class="estados" style="display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap">${visibles.map((p) => badge(p, o.tipo_obra)).join('')}
       <button type="button" class="mas-estados" style="display:inline-block;flex:none;width:34px;text-align:center" data-id="${esc(o.id)}" aria-expanded="${abierta}"
         aria-label="${abierta ? 'Ocultar' : 'Mostrar'} los demás estados">${abierta ? '−' : `${todos.length - 1}+`}</button></span>`;
   }
@@ -270,7 +272,9 @@
       recargar().catch(() => {});
     };
     const esperar = async () => {
-      while (!parar) {
+      // el sondeo para cuando se cierra la ventana o se sale de la página (aunque el <dialog> se quite sin evento «close») y se pausa con la pestaña oculta
+      while (!parar && d.isConnected) {
+        if (document.hidden) { await UI.esperarVisible(); continue; }
         let e;
         try { e = await API.estadoSincronizacionMal(); } catch { await new Promise((r) => setTimeout(r, 2500)); continue; }
         if (e.estado === 'terminado') return resumen(e.resultado);

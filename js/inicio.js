@@ -37,9 +37,11 @@
       caja.innerHTML = `<div class="vacio">Sin estrenos hoy</div>`;
       return;
     }
+    // el que se emite esta semana, no los que llevas vistos
+    const capitulo = (o, t) => ` <span class="suave cap">cap ${API.capituloOficial(t, o.creado_en)}</span>`;
     caja.innerHTML = `<div class="rejilla">${hoy.map(({ o, t }) => `
       <a class="tarjeta" href="formulario.html?obra=${encodeURIComponent(o.id)}&temporada=${encodeURIComponent(t.id)}">
-        ${portada(t.portada, t.nombre || o.nombre)}<p>${esc(t.nombre || o.nombre)}</p></a>`).join('')}</div>`;
+        ${portada(t.portada, t.nombre || o.nombre)}<p>${esc(t.nombre || o.nombre)}${capitulo(o, t)}</p></a>`).join('')}</div>`;
   }
   await pintarEstrenos();
 })();

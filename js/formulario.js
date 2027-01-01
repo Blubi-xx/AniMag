@@ -18,6 +18,7 @@
   const hermanas = (await API.obtenerObras({ tipo_obra: obra.tipo_obra })).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
   const opcionesObra = () => hermanas.map((o) => `<option value="${esc(o.id)}" ${o.id === obra.id ? 'selected' : ''}>${esc(o.nombre)}</option>`).join('');
   const PLATAFORMAS = esAnime ? C.PLATAFORMAS : C.PLATAFORMAS_MANGA;
+  const ETQ_REVISTO = esAnime ? 'Rewatch' : 'Reread';
   const etiquetaEstado = (e) => (!esAnime && e === 'En emisión' ? 'En publicación' : e);
   // fichas antiguas de manga que tenían el año en «temporada»
   const anioPublicacion = (d) => d.anio_publicacion || (/^\d{4}$/.test(d.temporada || '') ? d.temporada : '');
@@ -46,7 +47,7 @@
     const hechosTope = total ? Math.min(hechos, total) : hechos;
     const etiqueta = `<span class="etq">${etq}</span>`;
     // un re-visionado (anime «Completado» que se vuelve a ver) lleva el episodio actual como si estuviera «Viendo»
-    if (temp.progreso === 'Viendo' || (temp.reviendo && campo === 'episodios_vistos')) {
+    if (temp.progreso === 'Viendo') { // también durante un Rewatch / Reread (ahí el progreso es «Viendo»)
       return `<div class="field">${etiqueta}<div class="contador">
         <input class="input" type="number" min="0" ${total ? `max="${total}"` : ''} step="1" value="${hechosTope}" data-campo="${campo}"
           aria-label="${etq} ${esAnime ? 'vistos' : 'leídos'}">
@@ -75,9 +76,9 @@
     const completa = Boolean(total) && n >= total;
     colaVistos = colaVistos.then(async () => {
       try {
-        const terminaRevision = completa && temp.reviendo; // llegar al final del re-visionado lo da por terminado
-        temp = await API.guardarTemporada(obra.id, { id: temp.id, [campo]: n, ...(terminaRevision ? { reviendo: false } : completa ? { progreso: 'Completado' } : {}) });
-        if (completa) { verFicha(); aviso(terminaRevision ? 'Re-visionado terminado.' : '¡Completado!'); }
+        const terminaRevision = completa && temp.reviendo; // llegar al final del re-visionado lo da por terminado (el contador de veces se conserva)
+        temp = await API.guardarTemporada(obra.id, { id: temp.id, [campo]: n, ...(completa ? { progreso: 'Completado', ...(terminaRevision ? { reviendo: false } : {}) } : {}) });
+        if (completa) { verFicha(); aviso(terminaRevision ? (esAnime ? 'Rewatch terminado.' : 'Reread terminado.') : '¡Completado!'); }
       } catch (err) { aviso(err.message, true); }
     });
   }
@@ -149,7 +150,7 @@
           <section class="panel">
             <h2>Mi calificación</h2>
             <div class="campos">
-              <div class="field"><span class="etq">Progreso</span>${insignia(temp.progreso, obra.tipo_obra)}${temp.reviendo ? ' <span class="badge">Reviendo</span>' : ''}</div>
+              <div class="field"><span class="etq">Progreso</span>${temp.reviendo && temp.progreso === 'Viendo' ? `<span class="badge p-${ETQ_REVISTO.toLowerCase()}">${ETQ_REVISTO}</span>` : insignia(temp.progreso, obra.tipo_obra)}</div>
               ${dato('Plataforma', (temp.plataformas || []).join(', '))}
               <div class="ancho">${C.ATRIBUTOS.map((a) => {
                 const v = Number(temp.atributos?.[a]) || 0;
@@ -189,13 +190,13 @@
 
     const texto = (campo, etq, clase = '') => `<div class="field ${clase}"><label for="${campo}">${etq}</label>
       <input class="input" id="${campo}" name="${campo}" value="${esc(d[campo])}"></div>`;
-    const desplegable = (campo, etq, opciones, actual, vacio = true) => {
+    const desplegable = (campo, etq, opciones, actual, vacio = true, extra = '') => {
       // conserva valores antiguos que no estén en la lista
       const todas = actual && !opciones.includes(actual) ? [...opciones, actual] : opciones;
-      return `<div class="field"><label for="${campo}">${etq}</label><select class="select" id="${campo}" name="${campo}">
+      return `<div class="field${extra ? ' ancho' : ''}"><label for="${campo}">${etq}</label>${extra ? '<div class="fila-progreso">' : ''}<select class="select" id="${campo}" name="${campo}">
         ${vacio ? '<option value="">—</option>' : ''}
         ${todas.map((o) => `<option value="${esc(o)}" ${o === actual ? 'selected' : ''}>${esc(campo === 'progreso' ? etiquetaProgreso(o, obra.tipo_obra) : campo === 'estado_emision' ? etiquetaEstado(o) : o)}</option>`).join('')}
-      </select></div>`;
+      </select>${extra}${extra ? '</div>' : ''}</div>`;
     };
     const [estacion, anio] = (d.temporada_emision || '').split(' ');
     const otras = (d.plataformas || []).filter((p) => !PLATAFORMAS.includes(p));
@@ -274,9 +275,10 @@
           <section class="panel">
             <h2>Mi calificación</h2>
             <div class="campos">
-              ${desplegable('progreso', 'Progreso', ['Completado', 'Viendo', 'Pendiente', 'En pausa', 'Dropeado'], d.progreso, false)}
-              ${esAnime ? `<div class="field"><label class="chip" title="Solo para animes Completados que vuelves a ver: el contador de episodios pasa a ser el actual y MAL lo mostrará como «re-watching»">
-                <input type="checkbox" name="reviendo" ${d.reviendo ? 'checked' : ''}>Reviendo (segundo visionado)</label></div>` : ''}
+              ${desplegable('progreso', 'Progreso', ['Completado', 'Viendo', 'Pendiente', 'En pausa', 'Dropeado'], d.progreso, false,
+                `<label class="chip"><input type="checkbox" name="reviendo" ${d.reviendo ? 'checked' : ''}>${ETQ_REVISTO}</label>
+                <input class="input num-revisto" type="number" name="veces_revisto" min="1" step="1" value="${d.reviendo ? Math.max(1, d.veces_revisto || 1) : ''}" ${d.reviendo ? '' : 'hidden'}
+                  aria-label="Veces que lo has ${esAnime ? 'vuelto a ver' : 'vuelto a leer'}">`)}
               <div class="field ancho"><span class="etq">Plataformas</span><div class="chips">
                 ${PLATAFORMAS.map((p) => `<label class="chip"><input type="checkbox" name="plataforma" value="${p}" ${d.plataformas?.includes(p) ? 'checked' : ''}>${p}</label>`).join('')}
                 <input class="input otra-plataforma" name="otra" value="${esc(otras.join(', '))}" placeholder="Otra plataforma" aria-label="Otra plataforma">
@@ -297,6 +299,18 @@
       </form>`;
 
     const form = $('#form');
+    // Rewatch / Reread: al marcarla el progreso pasa a «Viendo» y aparece el contador (veces guardadas + 1); solo «En pausa» la conserva; cualquier otro progreso la termina
+    const casillaRev = form.elements.reviendo, numRev = form.elements.veces_revisto, selProgreso = form.elements.progreso;
+    const vecesBase = () => Math.max(0, (temp?.veces_revisto || 0) - (temp?.reviendo ? 1 : 0)); // lo acumulado sin contar el re-visionado en curso
+    casillaRev.addEventListener('change', () => {
+      numRev.hidden = !casillaRev.checked;
+      if (casillaRev.checked) { selProgreso.value = 'Viendo'; numRev.value = vecesBase() + 1; }
+    });
+    selProgreso.addEventListener('change', () => {
+      if (!['Viendo', 'En pausa'].includes(selProgreso.value) && casillaRev.checked) { // solo Completado (u otro estado que no sea pausa) lo termina
+        casillaRev.checked = false; numRev.hidden = true;
+      }
+    });
     const pintarImagen = () => { $('#vista').innerHTML = portada(imagen, $('#nombre').value || obra.nombre); $('#sinImagen').hidden = !imagen; };
     const pintarEstrellas = () => { $('#vistaEstrellas').innerHTML = estrellas($('#estrellas').value); };
     const pintarLista = (k) => {
@@ -531,7 +545,20 @@
       const malId = Math.floor(Number(v('mal_id')));
       if (v('mal_id') && !(malId > 0)) return aviso('MAL ID: escribe un número entero positivo o déjalo vacío.', true);
       datos.mal_id = v('mal_id') ? malId : 0;
-      datos.reviendo = esAnime && datos.progreso === 'Completado' && f.get('reviendo') === 'on';
+      datos.reviendo = f.get('reviendo') === 'on';
+      if (datos.reviendo) {
+        if (datos.progreso !== 'En pausa') datos.progreso = 'Viendo'; // pausar un Rewatch / Reread no lo termina
+        datos.veces_revisto = Math.max(1, Math.floor(Number(v('veces_revisto'))) || 1);
+        // empieza de cero: un «Completado» que se vuelve a ver no arranca con todo ya visto
+        if (!temp?.reviendo && temp?.progreso === 'Completado') { datos.episodios_vistos = 0; datos.tomos_leidos = 0; }
+      } else {
+        datos.veces_revisto = temp?.veces_revisto || 0; // el total histórico se conserva al terminar
+        if (temp?.reviendo && datos.progreso === 'Completado') { // terminar el re-visionado desde la edición: queda todo visto
+          const te = API.totalEpisodios(temp), tt = API.totalTomos(temp);
+          if (te) datos.episodios_vistos = te;
+          if (!esAnime && tt) datos.tomos_leidos = tt;
+        }
+      }
       if (esAnime) datos.duracion = v('duracion');
       else { datos.editorial_espana = v('editorial_espana'); datos.tomos = v('tomos'); }
       if (esAnime) {

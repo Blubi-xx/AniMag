@@ -126,6 +126,7 @@ class TemporadaIn(BaseModel):
     temas_extra: Optional[dict] = None
     mal_id: Optional[int] = None
     reviendo: Optional[bool] = None
+    veces_revisto: Optional[int] = None
 
 
 class OrdenIn(BaseModel):
@@ -587,6 +588,7 @@ def api_estadisticas():
         "manga": {p: 0 for p in progresos},
         "sin_formulario": 0,
         "obras": {"anime": 0, "manga": 0},
+        "veces_revisto": {"anime": 0, "manga": 0},  # suma de los contadores de Rewatch (anime) / Reread (manga)
     }
     for o in obras:
         tipo = o["tipo_obra"]
@@ -597,6 +599,7 @@ def api_estadisticas():
         else:
             for t in o["temporadas"]:
                 res[tipo][t["progreso"]] += 1
+                res["veces_revisto"][tipo] += int(t.get("veces_revisto") or 0)
     return res
 
 

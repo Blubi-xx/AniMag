@@ -236,6 +236,13 @@ a.cifra:hover { transform: translateY(-3px); background: var(--panel-2); }
 /* ---- stats: títulos completados ---- */
 .cifras + .completados { margin: -6px 2px 20px; font-size: 13px; color: var(--suave); text-align: right; }
 .completados strong { margin-left: 2px; font-size: 15px; color: var(--texto); }
+.completados.revisto { margin: -14px 2px 20px; font-size: 12px; color: var(--suave); text-align: right; }
+.completados.revisto strong { font-size: 13px; }
+/* Rewatch / Reread: misma píldora que los demás estados, en el morado de AniMag */
+.p-rewatch, .p-reread { color: var(--acento); }
+.fila-progreso { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.fila-progreso .select { flex: 1 1 160px; min-width: 0; }
+.fila-progreso .num-revisto { width: 84px; }
 
 /* ---- filtros desplegables (Biblioteca y Formularios) ---- */
 .filtros { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 16px; margin-bottom: 14px; }

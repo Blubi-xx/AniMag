@@ -111,11 +111,15 @@ def init_db():
             "temas_extra": "TEXT DEFAULT '{}'",  # URL manual y artista de cada opening/ending
             "completado_en": "TEXT DEFAULT ''",  # cuándo pasó a «Completado» (no cambia al editar otros datos)
             "mal_id": "INTEGER",  # id de esa temporada / película / OVA en MyAnimeList
-            "reviendo": "INTEGER DEFAULT 0",  # «Completado» que se está volviendo a ver (MAL: is_rewatching); episodios_vistos = episodio actual
+            "reviendo": "INTEGER DEFAULT 0",  # re-visionado / re-lectura activo (MAL: is_rewatching / is_rereading): solo con progreso «Viendo»
+            "veces_revisto": "INTEGER DEFAULT 0",  # veces que se ha vuelto a ver / leer (MAL: num_times_rewatched / num_times_reread); se conserva al terminar
         }
         for columna, definicion in nuevas.items():
             if columna not in existentes:
                 conn.execute(f"ALTER TABLE temporadas ADD COLUMN {columna} {definicion}")
+                if columna == "veces_revisto":
+                    # modelo anterior: el re-visionado era un «Completado» con la casilla puesta. Ahora pasa a «Viendo» + contador 1
+                    conn.execute("UPDATE temporadas SET progreso = 'Viendo', veces_revisto = 1 WHERE reviendo = 1 AND progreso = 'Completado'")
                 if columna == "completado_en":
                     # lo ya completado conserva como fecha la de su último guardado (lo mejor que se sabe)
                     conn.execute("UPDATE temporadas SET completado_en = actualizado_en WHERE progreso = 'Completado'")
@@ -193,7 +197,8 @@ def _fila_a_temporada(row):
     d["tomos_leidos"] = int(d.get("tomos_leidos") or 0)
     d["estrellas"] = float(d.get("estrellas") or 0)
     d["mal_id"] = int(d["mal_id"]) if d.get("mal_id") else None
-    d["reviendo"] = bool(d.get("reviendo")) and d.get("progreso") == "Completado"
+    d["reviendo"] = bool(d.get("reviendo")) and d.get("progreso") in ("Viendo", "En pausa")
+    d["veces_revisto"] = max(0, int(d.get("veces_revisto") or 0))
     return d
 
 
@@ -337,6 +342,14 @@ def _guardar_temporada(conn, obra_id, datos, conservar_fecha=False):
         d = datos
 
     mal_id = int(d["mal_id"]) if str(d.get("mal_id") or "").isdigit() and int(d["mal_id"]) > 0 else None  # 0 / vacío = sin vínculo
+    # Rewatch / Reread: activarlo fuerza «Viendo» (= «Leyendo» en manga) salvo que se esté pausando («En pausa» lo conserva);
+    # cualquier otro progreso (Completado…) lo termina, pero el contador se conserva
+    veces_revisto = max(0, int(d.get("veces_revisto") or 0))
+    if datos.get("reviendo") is True and d.get("progreso") != "En pausa":
+        d["progreso"] = "Viendo"
+    reviendo = bool(d.get("reviendo")) and d.get("progreso") in ("Viendo", "En pausa")
+    if reviendo and veces_revisto < 1:
+        veces_revisto = 1
     if mal_id and not conservar_fecha:  # un mismo ID de MAL no puede estar en dos entradas del mismo tipo: la sincronización las confundiría
         otra = conn.execute(
             "SELECT t.nombre, o.nombre AS obra FROM temporadas t JOIN obras o ON o.id = t.obra_id "
@@ -389,7 +402,8 @@ def _guardar_temporada(conn, obra_id, datos, conservar_fecha=False):
         json.dumps(_limpiar_temas_extra(d.get("temas_extra"), d.get("openings"), d.get("endings")), ensure_ascii=False),
         completado_en,
         mal_id,
-        1 if d.get("reviendo") and progreso_nuevo == "Completado" else 0,
+        1 if reviendo else 0,
+        veces_revisto,
     )
 
     if previa:
@@ -400,7 +414,7 @@ def _guardar_temporada(conn, obra_id, datos, conservar_fecha=False):
                 temporada=?, episodios=?, episodios_vistos=?, duracion=?, estado_emision=?,
                 temporada_emision=?, dia_emision=?, fecha_inicio_emision=?, anio_publicacion=?,
                 sinopsis=?, progreso=?, plataformas=?, atributos=?, personajes=?, openings=?,
-                endings=?, momentos=?, portada=?, estrellas=?, editorial_espana=?, actualizado_en=?, tomos=?, tomos_leidos=?, temas_extra=?, completado_en=?, mal_id=?, reviendo=?
+                endings=?, momentos=?, portada=?, estrellas=?, editorial_espana=?, actualizado_en=?, tomos=?, tomos_leidos=?, temas_extra=?, completado_en=?, mal_id=?, reviendo=?, veces_revisto=?
             WHERE id=?
             """,
             (*campos, temp_id),
@@ -414,8 +428,8 @@ def _guardar_temporada(conn, obra_id, datos, conservar_fecha=False):
                 temporada, episodios, episodios_vistos, duracion, estado_emision,
                 temporada_emision, dia_emision, fecha_inicio_emision, anio_publicacion,
                 sinopsis, progreso, plataformas, atributos, personajes, openings,
-                endings, momentos, portada, estrellas, editorial_espana, actualizado_en, tomos, tomos_leidos, temas_extra, completado_en, mal_id, reviendo
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                endings, momentos, portada, estrellas, editorial_espana, actualizado_en, tomos, tomos_leidos, temas_extra, completado_en, mal_id, reviendo, veces_revisto
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (temp_id, *campos),
         )
@@ -489,22 +503,22 @@ def elementos_para_mal(tipo_obra):
         items = []
         for t in conn.execute(
             "SELECT t.id, t.obra_id, t.nombre, t.progreso, t.episodios, t.episodios_vistos, t.tomos, t.tomos_leidos, "
-            "t.mal_id, t.actualizado_en, t.anio_publicacion, t.reviendo, t.estado_emision, o.nombre AS obra_nombre FROM temporadas t JOIN obras o ON o.id = t.obra_id "
+            "t.mal_id, t.actualizado_en, t.anio_publicacion, t.reviendo, t.veces_revisto, t.estado_emision, o.nombre AS obra_nombre FROM temporadas t JOIN obras o ON o.id = t.obra_id "
             "WHERE o.tipo_obra = ? ORDER BY o.orden ASC, o.creado_en ASC, t.rowid ASC", (tipo_obra,)
         ).fetchall():
             items.append({"clase": "temporada", "id": t["id"], "obra_id": t["obra_id"], "nombre": t["nombre"] or t["obra_nombre"],
                           "obra_nombre": t["obra_nombre"], "progreso": t["progreso"], "episodios": t["episodios"],
                           "episodios_vistos": int(t["episodios_vistos"] or 0), "tomos": t["tomos"],
                           "tomos_leidos": int(t["tomos_leidos"] or 0), "mal_id": t["mal_id"], "actualizado_en": t["actualizado_en"] or "",
-                          "anio": t["anio_publicacion"] or "", "reviendo": bool(t["reviendo"]) and t["progreso"] == "Completado",
-                          "estado_emision": t["estado_emision"] or ""})
+                          "anio": t["anio_publicacion"] or "", "reviendo": bool(t["reviendo"]) and t["progreso"] in ("Viendo", "En pausa"),
+                          "veces_revisto": int(t["veces_revisto"] or 0), "estado_emision": t["estado_emision"] or ""})
         for o in conn.execute(
             "SELECT id, nombre, progreso_base, mal_id, creado_en FROM obras WHERE tipo_obra = ? "
             "AND id NOT IN (SELECT obra_id FROM temporadas) ORDER BY orden ASC", (tipo_obra,)
         ).fetchall():
             items.append({"clase": "obra", "id": o["id"], "obra_id": o["id"], "nombre": o["nombre"], "obra_nombre": o["nombre"],
                           "progreso": o["progreso_base"], "episodios": "", "episodios_vistos": 0, "tomos": "", "tomos_leidos": 0,
-                          "mal_id": o["mal_id"], "actualizado_en": o["creado_en"] or "", "anio": "", "reviendo": False, "estado_emision": ""})
+                          "mal_id": o["mal_id"], "actualizado_en": o["creado_en"] or "", "anio": "", "reviendo": False, "veces_revisto": 0, "estado_emision": ""})
         return items
 
 
@@ -517,7 +531,7 @@ def fijar_mal_id(clase, item_id, mal_id, sobrescribir=False):
         return cur.rowcount > 0
 
 
-def aplicar_estado_mal(clase, item_id, progreso, vistos=None, tomos_leidos=None, fecha=None, reviendo=None):
+def aplicar_estado_mal(clase, item_id, progreso, vistos=None, tomos_leidos=None, fecha=None, reviendo=None, veces=None):
     """MAL → AniMag: cambia SOLO el estado y el progreso (episodios / tomos). `fecha` (UTC, ISO) pasa a ser actualizado_en para que
     la siguiente sincronización vea ambos lados al día. Lo demás (puntuación, notas, personajes…) no se toca."""
     fecha = fecha or datetime.utcnow().isoformat()
@@ -525,9 +539,11 @@ def aplicar_estado_mal(clase, item_id, progreso, vistos=None, tomos_leidos=None,
         if clase == "obra":
             conn.execute("UPDATE obras SET progreso_base = ? WHERE id = ?", (progreso, item_id))
             return
-        previa = conn.execute("SELECT progreso, completado_en, reviendo FROM temporadas WHERE id = ?", (item_id,)).fetchone()
+        previa = conn.execute("SELECT progreso, completado_en, reviendo, veces_revisto FROM temporadas WHERE id = ?", (item_id,)).fetchone()
         if not previa:
             return
+        rev = bool(reviendo if reviendo is not None else previa["reviendo"]) and progreso in ("Viendo", "En pausa")
+        nveces = max(int(veces) if veces is not None else int(previa["veces_revisto"] or 0), 1 if rev else 0)
         if progreso != "Completado":
             completado_en = ""
         elif previa["progreso"] == "Completado":
@@ -536,9 +552,8 @@ def aplicar_estado_mal(clase, item_id, progreso, vistos=None, tomos_leidos=None,
             completado_en = fecha
         conn.execute(
             "UPDATE temporadas SET progreso = ?, episodios_vistos = COALESCE(?, episodios_vistos), "
-            "tomos_leidos = COALESCE(?, tomos_leidos), completado_en = ?, actualizado_en = ?, reviendo = ? WHERE id = ?",
-            (progreso, vistos, tomos_leidos, completado_en, fecha,
-             1 if (reviendo if reviendo is not None else previa["reviendo"]) and progreso == "Completado" else 0, item_id),
+            "tomos_leidos = COALESCE(?, tomos_leidos), completado_en = ?, actualizado_en = ?, reviendo = ?, veces_revisto = ? WHERE id = ?",
+            (progreso, vistos, tomos_leidos, completado_en, fecha, 1 if rev else 0, nveces, item_id),
         )
 
 

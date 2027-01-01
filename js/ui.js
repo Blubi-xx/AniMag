@@ -811,7 +811,7 @@
       const mio = ++version;
       let doc;
       try {
-        const r = await fetch(destino.href, { headers: { Accept: 'text/html' } });
+        const r = await fetch(destino.href, { headers: { Accept: 'text/html' }, signal: AbortSignal.timeout(12000) }); // sin respuesta: navegación normal
         if (!r.ok) throw new Error(String(r.status));
         doc = new DOMParser().parseFromString(await r.text(), 'text/html');
         if (!doc.querySelector('main')) throw new Error('sin main');
@@ -857,5 +857,32 @@
     return { ir };
   })();
 
-  window.UI = { musica: Musica, $, esc, etiquetaProgreso, insignia, portada, tramos, estrellas, miniatura, temporadaActual, indiceTemporada, temporadaDesdeIndice, diaDeHoy, aviso, dialogo, confirmar };
+  /* =====================================================================
+     Volver tras un rato de inactividad: el navegador puede haber suspendido la pestaña y el servidor / Nginx cerrado las
+     conexiones keep-alive. Al volver se descartan las respuestas guardadas, se pausan los sondeos mientras la pestaña está oculta
+     (`esperarVisible`) y, si la página se restaura desde la caché de «atrás/adelante» (pageshow persisted), la vista se vuelve a pintar
+     para que no quede ningún estado de carga a medias.
+     ===================================================================== */
+  const esperarVisible = () => new Promise((listo) => {
+    if (!document.hidden) return listo();
+    const f = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', f); listo(); } };
+    document.addEventListener('visibilitychange', f);
+  });
+  (() => {
+    const anadir = (o, t, f) => EventTarget.prototype.addEventListener.call(o, t, f); // el original: los oyentes de la vista se retiran al navegar, estos no
+    let ocultaDesde = 0;
+    anadir(document, 'visibilitychange', () => {
+      if (document.hidden) { ocultaDesde = Date.now(); return; }
+      if (ocultaDesde && Date.now() - ocultaDesde > 30000) API.olvidarCache(); // lo pedido antes de la suspensión puede estar obsoleto o colgado
+      ocultaDesde = 0;
+    });
+    anadir(window, 'pageshow', (e) => {
+      if (!e.persisted) return;
+      API.olvidarCache();
+      Router.ir(location.href, { empujar: false }).catch(() => { location.reload(); });
+    });
+    anadir(window, 'pagehide', () => { API.olvidarCache(); });
+  })();
+
+  window.UI = { musica: Musica, esperarVisible, $, esc, etiquetaProgreso, insignia, portada, tramos, estrellas, miniatura, temporadaActual, indiceTemporada, temporadaDesdeIndice, diaDeHoy, aviso, dialogo, confirmar };
 })();

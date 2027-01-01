@@ -37,8 +37,10 @@ _CAMPOS_BASE = {
 }
 # además, lo necesario para rellenar la ficha de las entradas nuevas sin consultas extra
 _CAMPOS_LISTA = {
-    "anime": _CAMPOS_BASE["anime"] + ",synopsis,genres,studios,start_season,broadcast,average_episode_duration",
-    "manga": _CAMPOS_BASE["manga"] + ",synopsis,genres,authors{first_name,last_name}",
+    "anime": _CAMPOS_BASE["anime"].replace("list_status,", "list_status{status,num_episodes_watched,is_rewatching,num_times_rewatched,updated_at},", 1)
+    + ",synopsis,genres,studios,start_season,broadcast,average_episode_duration",
+    "manga": _CAMPOS_BASE["manga"].replace("list_status,", "list_status{status,num_volumes_read,num_chapters_read,is_rereading,num_times_reread,updated_at},", 1)
+    + ",synopsis,genres,authors{first_name,last_name}",
 }
 
 
@@ -270,14 +272,15 @@ def _contadores(tipo: str, item: dict, nodo=None) -> dict:
     if item.get("clase") != "temporada" or _sin_emitir(item, nodo):
         return {}
     completado = item.get("progreso") == "Completado"
+    rev = bool(item.get("reviendo")) and item.get("progreso") == "Viendo"  # en un re-visionado el 0 es real (empieza de nuevo): sí se envía
     if tipo == "anime":
         n = int(item.get("episodios_vistos") or 0)
-        if n <= 0 and completado and not item.get("reviendo"):
+        if n <= 0 and completado:
             n = _entero(item.get("episodios")) or int(nodo.get("num_episodes") or 0)
         total = int(nodo.get("num_episodes") or 0)
         if total > 0:
             n = min(n, total)  # MAL no admite más vistos que episodios: si se enviara más, se quedaría en el total y volvería a «diferir» siempre
-        return {"num_watched_episodes": n} if n > 0 else {}
+        return {"num_watched_episodes": n} if (n > 0 or rev) else {}
     cap, vol = int(item.get("episodios_vistos") or 0), int(item.get("tomos_leidos") or 0)
     if cap <= 0 and completado:
         cap = _entero(item.get("episodios")) or int(nodo.get("num_chapters") or 0)
@@ -288,9 +291,9 @@ def _contadores(tipo: str, item: dict, nodo=None) -> dict:
     if int(nodo.get("num_volumes") or 0) > 0:
         vol = min(vol, int(nodo["num_volumes"]))
     out = {}
-    if cap > 0:
+    if cap > 0 or rev:
         out["num_chapters_read"] = cap
-    if vol > 0:
+    if vol > 0 or rev:
         out["num_volumes_read"] = vol
     return out
 
@@ -298,17 +301,25 @@ def _contadores(tipo: str, item: dict, nodo=None) -> dict:
 def _cuerpo_push(tipo: str, item: dict, nodo=None, ls=None) -> dict:
     """Lo ÚNICO que AniMag envía a MAL: estado y progreso. Lista blanca: ningún dato privado puede colarse (nunca `score`).
     Si la obra aún no se ha emitido, SIEMPRE `plan_to_watch` y sin episodios (nunca completed ni watching).
-    Re-visionado (anime): status=completed + is_rewatching=true + episodio actual; al terminarlo se envía is_rewatching=false."""
+    Re-visionado / re-lectura (Rewatch/Reread en AniMag: progreso «Viendo» + casilla): MAL lo representa como status=completed +
+    is_rewatching=true (anime) / is_rereading=true (manga) + el episodio/capítulo actual; al terminarlo se envía la marca a false.
+    El contador de veces (num_times_rewatched / num_times_reread) se envía siempre que AniMag lo tenga (> 0): nunca se baja a 0 lo que MAL ya tiene."""
     if _sin_emitir(item, nodo):
         return {"status": _PROGRESO_A_MAL[tipo]["Pendiente"]}
-    cuerpo = {"status": _PROGRESO_A_MAL[tipo].get(item.get("progreso"), _PROGRESO_A_MAL[tipo]["Pendiente"])}
+    rev = bool(item.get("reviendo")) and item.get("progreso") == "Viendo" and item.get("clase") == "temporada"
+    cuerpo = {"status": _PROGRESO_A_MAL[tipo]["Completado"] if rev
+              else _PROGRESO_A_MAL[tipo].get(item.get("progreso"), _PROGRESO_A_MAL[tipo]["Pendiente"])}
     cuerpo.update(_contadores(tipo, item, nodo))
-    if tipo == "anime" and item.get("clase") == "temporada":
-        if item.get("reviendo") and item.get("progreso") == "Completado":
-            cuerpo["is_rewatching"] = True
-        elif ls and ls.get("is_rewatching"):
-            cuerpo["is_rewatching"] = False  # lo terminó (o dejó de re-verlo) en AniMag
-    assert set(cuerpo) <= {"status", "num_watched_episodes", "num_chapters_read", "num_volumes_read", "is_rewatching"}
+    if item.get("clase") == "temporada":
+        clave_rev, clave_veces = _CLAVES_REVISTO[tipo]
+        if rev:
+            cuerpo[clave_rev] = True
+        elif ls and ls.get(clave_rev):
+            cuerpo[clave_rev] = False  # lo terminó (o dejó de re-verlo) en AniMag
+        if int(item.get("veces_revisto") or 0) > 0:
+            cuerpo[clave_veces] = int(item["veces_revisto"])
+    assert set(cuerpo) <= {"status", "num_watched_episodes", "num_chapters_read", "num_volumes_read", "is_rewatching", "is_rereading",
+                           "num_times_rewatched", "num_times_reread"}
     return cuerpo
 
 
@@ -349,16 +360,28 @@ def _nombres_mal(nodo: dict) -> list:
 
 
 # ---------------------------------------------------------------- decisión por entrada
+_CLAVES_REVISTO = {"anime": ("is_rewatching", "num_times_rewatched"), "manga": ("is_rereading", "num_times_reread")}
+_CONTADORES_VECES = ("num_times_rewatched", "num_times_reread")
+
+
 def _valores_mal(ls: dict) -> dict:
+    def veces(k):  # None = MAL no ha informado de ese campo (no se confunde con un 0)
+        return None if ls.get(k) is None else int(ls.get(k) or 0)
     return {"status": ls.get("status"), "num_watched_episodes": int(ls.get("num_episodes_watched") or 0),
             "num_chapters_read": int(ls.get("num_chapters_read") or 0), "num_volumes_read": int(ls.get("num_volumes_read") or 0),
-            "is_rewatching": bool(ls.get("is_rewatching"))}
+            "is_rewatching": bool(ls.get("is_rewatching")), "is_rereading": bool(ls.get("is_rereading")),
+            "num_times_rewatched": veces("num_times_rewatched"), "num_times_reread": veces("num_times_reread")}
 
 
 def diferencias(cuerpo: dict, ls: dict) -> dict:
-    """Solo lo que de verdad cambiaría en MAL: los campos del cuerpo cuyo valor actual en `list_status` es distinto. Vacío = no hay nada que enviar."""
+    """Solo lo que de verdad cambiaría en MAL: los campos del cuerpo cuyo valor actual en `list_status` es distinto. Vacío = no hay nada que enviar.
+    Si MAL no informa del contador de veces (campo ausente), ese contador solo viaja cuando hay otro cambio que enviar: así no se repite un PATCH inútil."""
     actual = _valores_mal(ls)
-    return {k: v for k, v in cuerpo.items() if actual.get(k) != v}
+    dif = {k: v for k, v in cuerpo.items() if k not in _CONTADORES_VECES and actual.get(k) != v}
+    for k in _CONTADORES_VECES:
+        if k in cuerpo and (actual.get(k) is None and dif or actual.get(k) is not None and actual[k] != cuerpo[k]):
+            dif[k] = cuerpo[k]
+    return dif
 
 
 
@@ -390,12 +413,18 @@ def decidir(tipo: str, item: dict, ls: dict, nodo=None):
             and any(k in dif and valores_mal[k] == 0 for k in claves)):
         return "push", dif
 
-    pull = {"progreso": mal_prog}
-    mal_rew = tipo == "anime" and bool(ls.get("is_rewatching")) and mal_prog == "Completado"
-    if mal_rew:
-        pull["reviendo"] = True
-    elif tipo == "anime" and item.get("reviendo"):
-        pull["reviendo"] = False
+    # Rewatch / Reread: MAL lo marca con is_rewatching / is_rereading (casi siempre sobre un «completed»). En AniMag es «Viendo» + casilla.
+    clave_rev, clave_veces = _CLAVES_REVISTO[tipo]
+    mal_rew = item.get("clase") == "temporada" and bool(ls.get(clave_rev))
+    veces_loc = int(item.get("veces_revisto") or 0)
+    veces_mal = valores_mal[clave_veces]  # None si MAL no lo informa
+    pull = {"progreso": "Viendo" if mal_rew else mal_prog, "reviendo": mal_rew}
+    if not mal_rew and item.get("reviendo") and item.get("progreso") == "En pausa" and mal_prog == "En pausa":
+        pull["reviendo"] = True  # Rewatch / Reread en pausa: MAL no tiene «on_hold + rewatching», la marca de AniMag se conserva
+    if veces_mal:  # un 0 de MAL no borra el contador guardado; si sube en MAL (terminó otro re-visionado allí), se trae
+        pull["veces"] = veces_mal
+    elif mal_rew:
+        pull["veces"] = max(veces_loc, 1)
     if item.get("clase") == "temporada":
         if tipo == "anime":
             pull["vistos"] = n_mal
@@ -411,7 +440,8 @@ def decidir(tipo: str, item: dict, ls: dict, nodo=None):
     efectivo = _contadores(tipo, item, nodo)  # lo que AniMag realmente lleva (un «Completado» con contador vacío vale el total)
     ev = efectivo.get("num_watched_episodes" if tipo == "anime" else "num_chapters_read", 0)
     tv = efectivo.get("num_volumes_read", 0)
-    pull_dif = (mal_prog != item.get("progreso") or ("reviendo" in pull and pull["reviendo"] != bool(item.get("reviendo")))
+    pull_dif = (pull["progreso"] != item.get("progreso") or pull["reviendo"] != bool(item.get("reviendo"))
+                or ("veces" in pull and pull["veces"] != veces_loc)
                 or (pull.get("vistos") is not None and pull["vistos"] != ev)
                 or (pull.get("tomos_leidos") is not None and pull["tomos_leidos"] != tv))
 
@@ -764,7 +794,7 @@ async def sincronizar(client, tipos: list, uploads: Path, optimizar_portada, ava
                     res["detalle"].append(f"AniMag ← MAL: {item['nombre']}")
                     if not simular:
                         db.aplicar_estado_mal(item["clase"], item["id"], datos["progreso"], datos.get("vistos"),
-                                              datos.get("tomos_leidos"), datos.get("fecha"), datos.get("reviendo"))
+                                              datos.get("tomos_leidos"), datos.get("fecha"), datos.get("reviendo"), datos.get("veces"))
                 elif accion == "push":
                     antes = _valores_mal(ls)
                     cambio = ", ".join(f"{k} {antes.get(k)}→{v}" for k, v in datos.items())
@@ -828,7 +858,9 @@ async def _crear_nuevo(client, tipo: str, nodo: dict, ls: dict, uploads: Path, o
     estado = _MAL_A_PROGRESO[tipo].get(ls.get("status"), "Pendiente")
     if nodo.get("status") in ("not_yet_aired", "not_yet_published"):
         estado = "Pendiente"  # lo que no ha salido nunca entra como completado/viendo
-    rewatch = tipo == "anime" and bool(ls.get("is_rewatching")) and estado == "Completado"
+    clave_rev, clave_veces = _CLAVES_REVISTO[tipo]
+    rewatch = bool(ls.get(clave_rev)) and not _sin_emitir({}, nodo)
+    veces = int(ls.get(clave_veces) or 0)
     f_mal = _fecha(ls.get("updated_at"))
     datos = {"tipo": _TIPO_MAL.get(nodo.get("media_type"), ""), "estado_emision": _EMISION_MAL.get(nodo.get("status"), ""),
              "anio_publicacion": (nodo.get("start_date") or "")[:4]}
@@ -836,12 +868,16 @@ async def _crear_nuevo(client, tipo: str, nodo: dict, ls: dict, uploads: Path, o
         datos["episodios"] = str(nodo.get("num_episodes") or "") if nodo.get("num_episodes") else ""
         n = int(ls.get("num_episodes_watched") or 0)
         datos["episodios_vistos"] = (int(nodo.get("num_episodes") or 0) or n) if estado == "Completado" and not rewatch else n
-        datos["reviendo"] = rewatch
     else:
         datos["tomos"] = str(nodo.get("num_volumes") or "") if nodo.get("num_volumes") else ""
         datos["tomos_leidos"] = int(ls.get("num_volumes_read") or 0)
         datos["episodios"] = str(nodo.get("num_chapters") or "") if nodo.get("num_chapters") else ""  # en manga, «episodios» = capítulos
         datos["episodios_vistos"] = int(ls.get("num_chapters_read") or 0)
+    if rewatch:
+        datos["reviendo"] = True  # el servidor lo guarda como «Viendo» + casilla
+        estado = "Viendo"
+    if veces > 0 or rewatch:
+        datos["veces_revisto"] = max(veces, 1 if rewatch else 0)
     datos.update(_metadatos_mal(tipo, nodo))
     pic = nodo.get("main_picture") or {}
     datos["portada"] = await _descargar_portada(client, pic.get("large") or pic.get("medium") or "", uploads, optimizar)

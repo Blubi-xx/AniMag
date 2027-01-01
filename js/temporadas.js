@@ -29,7 +29,7 @@
       <li><a class="fila" href="formulario.html?obra=${encodeURIComponent(obra.id)}&temporada=${encodeURIComponent(t.id)}">
         ${portada(t.portada, t.nombre || obra.nombre, 'cover mini')}
         <span class="titulo">${esc(t.nombre || obra.nombre)}<small>${esc([t.tipo, fecha(t)].filter(Boolean).join(' · ') || 'Sin tipo')}</small></span>
-        ${insignia(t.progreso, obra.tipo_obra)}
+        ${t.reviendo && t.progreso === 'Viendo' ? `<span class="badge p-${obra.tipo_obra === 'manga' ? 'reread' : 'rewatch'}">${obra.tipo_obra === 'manga' ? 'Reread' : 'Rewatch'}</span>` : insignia(t.progreso, obra.tipo_obra)}
       </a></li>`).join('')
       : `<li><span class="vacio">${obra.temporadas.length ? 'Nada coincide con el filtro.' : 'Sin formularios.'}</span></li>`;
   }

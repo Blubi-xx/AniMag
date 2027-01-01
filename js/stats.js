@@ -12,6 +12,7 @@
         <a class="cifra" style="color:${COLORES[p]}" href="biblioteca.html?tipo=${tipo}&progreso=${encodeURIComponent(p)}">${etiquetaProgreso(p, tipo)}<strong>${s[tipo][p]}</strong></a>`).join('')}
       </div>
       <p class="completados">Títulos completados: <strong>${completados[tipo]}</strong></p>
+      <p class="completados revisto">${tipo === 'anime' ? 'Rewatched' : 'Reread'}: <strong>${s.veces_revisto?.[tipo] ?? 0}</strong></p>
     </section>`).join('');
 
   /* Si el CDN de Chart.js no carga (sin internet), se dibujan barras con CSS */
