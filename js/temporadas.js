@@ -16,15 +16,16 @@
     etiqueta, alCambiar: (v) => { elegido[clave] = v; pintar(); },
   }).poner(opciones);
   filtro('#tipo', 'Tipo', 'tipo', API.CONSTANTES.TIPOS[obra.tipo_obra].map((x) => ({ valor: x, texto: x })));
-  filtro('#estado', 'Estado', 'estado', ['Viendo', 'Completado', 'Pendiente', 'En pausa', 'Dropeado']
-    .map((p) => ({ valor: p, texto: etiquetaProgreso(p, obra.tipo_obra) })));
+  // «Rewatch» (anime) / «Reread» (manga): entradas con la casilla activa y en «Viendo» (las pausadas no cuentan)
+  filtro('#estado', 'Estado', 'estado', ['Viendo', 'Rewatch', 'Completado', 'Pendiente', 'En pausa', 'Dropeado']
+    .map((p) => ({ valor: p, texto: p === 'Rewatch' ? (obra.tipo_obra === 'manga' ? 'Reread' : 'Rewatch') : etiquetaProgreso(p, obra.tipo_obra) })));
 
   const fecha = (t) => (obra.tipo_obra === 'anime' ? t.temporada_emision : t.anio_publicacion) || '';
 
   function pintar() {
     const q = $('#buscar').value.toLowerCase();
     const lista = obra.temporadas.filter((t) => `${t.nombre} ${t.tipo} ${fecha(t)}`.toLowerCase().includes(q)
-      && (!elegido.tipo || t.tipo === elegido.tipo) && (!elegido.estado || t.progreso === elegido.estado));
+      && (!elegido.tipo || t.tipo === elegido.tipo) && (!elegido.estado || (elegido.estado === 'Rewatch' ? t.reviendo && t.progreso === 'Viendo' : t.progreso === elegido.estado)));
     $('#temporadas').innerHTML = lista.length ? lista.map((t) => `
       <li><a class="fila" href="formulario.html?obra=${encodeURIComponent(obra.id)}&temporada=${encodeURIComponent(t.id)}">
         ${portada(t.portada, t.nombre || obra.nombre, 'cover mini')}

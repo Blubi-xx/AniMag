@@ -13,6 +13,7 @@
   const etiquetaTema = (t) => `${nombreTipo(t)} ${t.numero}`;
   const mezclar = (l) => { const a = [...l]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
   const porId = (id) => temas.find((t) => t.id === id);
+  const porObra = (id) => temas.find((t) => t.obra_id === id);
   const estrella = (t, clase = '') => `<button type="button" class="estrella ${clase} ${M.esFavorito(t) ? 'es-fav' : ''}" data-fav="${esc(t.id)}" aria-pressed="${M.esFavorito(t)}" aria-label="Favorito" title="Favorito">★</button>`;
 
   /* ---------- tarjetas ---------- */
@@ -29,8 +30,36 @@
       </div>
     </article>`;
 
-  /* ---------- vista de rejilla ---------- */
+  /* ---------- vista de rejilla: carpetas por obra ---------- */
   let filtro = 'todos', texto = '', tipoObra = 'todos';
+  let carpeta = null; // id de la obra abierta (null = lista de obras)
+  const plural = (n) => `${n} ${n === 1 ? 'tema' : 'temas'}`;
+  const pasaFiltros = (t) => (filtro === 'todos' || (filtro === 'fav' ? M.esFavorito(t) : t.tipo === filtro))
+    && (tipoObra === 'todos' || t.tipoEntrada === tipoObra);
+  const coincideTexto = (t, q) => `${t.titulo} ${t.artista || ''} ${t.anime} ${t.obra || ''}`.toLowerCase().includes(q);
+  // obras con temas que pasan los filtros; con búsqueda: las que coinciden por nombre o por alguno de sus temas (título / artista)
+  function carpetas() {
+    const q = texto.trim().toLowerCase(), mapa = new Map();
+    for (const t of temas) {
+      if (!pasaFiltros(t)) continue;
+      let c = mapa.get(t.obra_id);
+      if (!c) mapa.set(t.obra_id, c = { id: t.obra_id, nombre: t.obra || t.anime, portada: '', temas: [] });
+      if (!c.portada && t.portada) c.portada = t.portada;
+      c.temas.push(t);
+    }
+    return [...mapa.values()].map((c) => {
+      const porNombre = !q || c.nombre.toLowerCase().includes(q);
+      return { ...c, visibles: porNombre ? c.temas : c.temas.filter((t) => coincideTexto(t, q)) };
+    }).filter((c) => c.visibles.length);
+  }
+  const tarjetaCarpeta = (c) => `
+    <article class="am-card am-carpeta" data-obra="${esc(c.id)}">
+      <a class="am-miniatura" href="animusic.html?obra=${encodeURIComponent(c.id)}" data-carpeta="${esc(c.id)}" aria-label="Abrir ${esc(c.nombre)}">
+        ${portada(c.portada, c.nombre, 'am-thumb')}<span class="am-cuenta">${plural(c.temas.length)}</span>
+      </a>
+      <div class="am-info"><div class="am-textos"><a class="am-titulo" href="animusic.html?obra=${encodeURIComponent(c.id)}" data-carpeta="${esc(c.id)}">${esc(c.nombre)}</a>
+        <span class="am-anime">${c.visibles.length < c.temas.length ? `${c.visibles.length} de ${plural(c.temas.length)}` : plural(c.temas.length)}</span></div></div>
+    </article>`;
   function vistaRejilla() {
     M.anclar(null);
     document.title = 'AniMag - AniMusic';
@@ -43,6 +72,7 @@
         <select class="am-select" id="amTipoObra" aria-label="Tipo de obra">${M.ORIGENES
           .map(([v, t]) => `<option value="${v}" ${tipoObra === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
       </div>
+      <div id="amCabecera"></div>
       <div class="am-rejilla" id="amRejilla"></div>`;
     $('#amBuscar').oninput = (e) => { texto = e.target.value; pintarRejilla(); };
     $('#amTipoObra').onchange = (e) => { tipoObra = e.target.value; pintarRejilla(); };
@@ -51,12 +81,39 @@
   }
   function pintarRejilla() {
     const q = texto.trim().toLowerCase();
-    const lista = temas.filter((t) => (filtro === 'todos' || (filtro === 'fav' ? M.esFavorito(t) : t.tipo === filtro))
-      && (tipoObra === 'todos' || t.tipoEntrada === tipoObra)
-      && (!q || `${t.titulo} ${t.anime}`.toLowerCase().includes(q)));
-    UI.tramos($('#amRejilla'), lista.length ? lista.map(tarjeta) : [`<p class="suave am-vacio">${
+    const vacio = () => `<p class="suave am-vacio">${
       !temas.length ? 'Aún no hay openings ni endings con enlace: elígelos de las sugerencias o ponles una URL en los formularios de tus animes.'
-        : filtro === 'fav' && !q ? 'Todavía no tienes favoritos: pulsa la ★ de cualquier tema.' : 'Sin resultados.'}</p>`], 48);
+        : filtro === 'fav' && !q ? 'Todavía no tienes favoritos: pulsa la ★ de cualquier tema.' : 'Sin resultados.'}</p>`;
+    if (filtro === 'fav') { // Favoritos: lista plana con todos los OPs y EDs marcados, sin carpetas
+      if (carpeta) { carpeta = null; if (location.search.includes('obra=')) history.replaceState(null, '', 'animusic.html'); }
+      $('#amCabecera').innerHTML = '';
+      const planos = temas.filter((t) => pasaFiltros(t) && (!q || coincideTexto(t, q)));
+      return UI.tramos($('#amRejilla'), planos.length ? planos.map(tarjeta) : [vacio()], 48);
+    }
+    const lista = carpetas();
+    const abierta = carpeta && lista.find((c) => c.id === carpeta);
+    if (carpeta && !abierta) { // la obra ya no tiene temas con estos filtros: se vuelve a la lista de obras
+      carpeta = null;
+      if (location.search.includes('obra=')) history.replaceState(null, '', 'animusic.html');
+    }
+    if (!abierta) {
+      $('#amCabecera').innerHTML = '';
+      return UI.tramos($('#amRejilla'), lista.length ? lista.map(tarjetaCarpeta) : [vacio()], 48);
+    }
+    // dentro de una obra: todos sus OPs y EDs, agrupados por temporada (en el orden de la ficha; OP antes que ED)
+    document.title = `AniMag - ${abierta.nombre}`;
+    $('#amCabecera').innerHTML = `<div class="am-carpeta-cab"><a class="am-volver" href="animusic.html" id="amCerrarCarpeta" data-local>← Todas las obras</a>
+      <h3>${esc(abierta.nombre)} <span class="suave">· ${plural(abierta.visibles.length)}</span></h3></div>`;
+    const porTemporada = new Map();
+    for (const t of abierta.visibles) {
+      if (!porTemporada.has(t.temporada_id)) porTemporada.set(t.temporada_id, { nombre: t.anime, temas: [] });
+      porTemporada.get(t.temporada_id).temas.push(t);
+    }
+    const bloques = [...porTemporada.values()].map((g) => [
+      `<h4 class="am-temporada">${esc(g.nombre)}</h4>`,
+      ...g.temas.sort((a, b) => (a.tipo === b.tipo ? a.numero - b.numero : a.tipo === 'OP' ? -1 : 1)).map(tarjeta),
+    ]).flat();
+    UI.tramos($('#amRejilla'), bloques, 48);
   }
 
   /* ---------- vista de reproductor ---------- */
@@ -125,7 +182,7 @@
     if (!listaTodos.length) listaTodos = mezclar(temas).slice(0, 30);
     if (!listaTodos.some((x) => x.id === t.id)) listaTodos = [t, ...listaTodos.slice(0, 29)];
     app.innerHTML = `
-      <p><a class="am-volver" href="animusic.html" id="amVolver" data-local>← Todos los temas</a></p>
+      <p><a class="am-volver" href="animusic.html" id="amVolver" data-local>${carpeta && porObra(carpeta) ? `← ${esc(porObra(carpeta).obra || porObra(carpeta).anime)}` : '← Todos los temas'}</a></p>
       <div class="am-reproductor">
         <section class="am-principal">
           <div class="am-aviso-yt" id="amYT" hidden></div>
@@ -152,14 +209,16 @@
   }
 
   /* ---------- navegación sin recargar (así no se corta lo que suena) ---------- */
-  function mostrar(idPista, { iniciar = true } = {}) {
+  function mostrar(idPista, { iniciar = true, obra = null } = {}) {
     const t = idPista && porId(idPista);
     if (idPista && !t) aviso('Ese tema ya no está en tus formularios.', true);
-    if (!t) return vistaRejilla();
+    if (!t) { carpeta = obra && porObra(obra) ? obra : null; return vistaRejilla(); }
+    if (carpeta && carpeta !== t.obra_id) carpeta = null; // abrir un tema de otra obra olvida la carpeta
     const mismo = M.estado.radio && M.estado.pista?.id === t.id; // la radio ya lo estaba reproduciendo
     vistaReproductor(t, { iniciar: iniciar && !mismo });
   }
   // ?pista=<id> o, alternativamente, ?temporada=<id>&tipo=OP|ED&idx=<n> (n empieza en 1)
+  const obraDeUrl = () => new URLSearchParams(location.search).get('obra');
   const idDeUrl = () => {
     const q = new URLSearchParams(location.search);
     if (q.get('pista')) return q.get('pista');
@@ -177,16 +236,30 @@
       window.scrollTo({ top: 0 });
       return;
     }
-    if (e.target.closest('#amVolver')) {
+    const c = e.target.closest('[data-carpeta]');
+    if (c && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) {
+      e.preventDefault();
+      history.pushState(null, '', `animusic.html?obra=${encodeURIComponent(c.dataset.carpeta)}`);
+      mostrar(null, { obra: c.dataset.carpeta });
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    if (e.target.closest('#amCerrarCarpeta')) {
       e.preventDefault();
       history.pushState(null, '', 'animusic.html');
-      mostrar(null);
+      carpeta = null; pintarRejilla();
+      return;
+    }
+    if (e.target.closest('#amVolver')) {
+      e.preventDefault();
+      history.pushState(null, '', carpeta ? `animusic.html?obra=${encodeURIComponent(carpeta)}` : 'animusic.html');
+      mostrar(null, { obra: carpeta });
       return;
     }
     const f = e.target.closest('[data-fav]');
     if (f && app.contains(f)) { const t = porId(f.dataset.fav); if (t) M.alternarFavorito(t); }
   });
-  window.addEventListener('popstate', () => { if (location.pathname.endsWith('animusic.html')) mostrar(idDeUrl(), { iniciar: true }); });
+  window.addEventListener('popstate', () => { if (location.pathname.endsWith('animusic.html')) mostrar(idDeUrl(), { iniciar: true, obra: obraDeUrl() }); });
 
   // cambios de pista (siguiente automático, barra inferior…) y de favoritos
   M.suscribir((tipo) => {
@@ -200,14 +273,15 @@
         pintarFicha(); pintarLateral();
       }
     } else if (tipo === 'favoritos') {
+      // solo se actualiza el aspecto de las estrellas: no se repinta ninguna lista, así que ni cambia la vista ni se pierde el scroll
+      // (en «Favoritos» el tema desmarcado se queda hasta que vuelvas a filtrar, y puedes volver a marcarlo)
       app.querySelectorAll('[data-fav]').forEach((b) => { const t = porId(b.dataset.fav); if (t) { b.classList.toggle('es-fav', M.esFavorito(t)); b.setAttribute('aria-pressed', String(M.esFavorito(t))); } });
-      if ($('#amFavorito')) pintarFicha();
-      if ($('#amLista') && pestana === 'fav') pintarLateral();
-      if ($('#amRejilla') && filtro === 'fav') pintarRejilla();
+      const bf = $('#amFavorito');
+      if (bf && actual) { const f = M.esFavorito(actual); bf.classList.toggle('es-fav', f); bf.setAttribute('aria-pressed', String(f)); bf.textContent = f ? '★ Favorito' : '☆ Favorito'; }
     } else if (tipo === 'estado' && $('#amCargando')) {
       $('#amCargando').hidden = M.sonando() || !M.cargando();
     }
   });
 
-  mostrar(idDeUrl());
+  mostrar(idDeUrl(), { obra: obraDeUrl() });
 })();

@@ -318,6 +318,14 @@ button.mas-estados:hover, button.mas-estados:focus-visible { color: var(--texto)
 .estrella:hover { color: var(--oro); transform: scale(1.15); }
 .estrella.es-fav { color: var(--oro); }
 
+/* carpetas de obra (AniMusic): miniatura «apilada», contador de temas y cabecera de la obra abierta */
+.am-carpeta .am-miniatura { box-shadow: 0 -5px 0 -2px var(--panel-2), 0 -9px 0 -4px var(--borde); margin-top: 9px; }
+.am-cuenta { position: absolute; right: 8px; bottom: 8px; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 99px; background: rgba(0,0,0,.75); color: #fff; }
+.am-carpeta-cab { grid-column: 1 / -1; display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 14px; }
+.am-carpeta-cab h3 { margin: 0; }
+#amCabecera:not(:empty) { margin-bottom: 4px; }
+.am-temporada { grid-column: 1 / -1; margin: 10px 0 -4px; font-size: 15px; color: var(--suave); border-bottom: 1px solid var(--borde); padding-bottom: 6px; }
+.am-temporada:first-child { margin-top: 0; }
 .am-volver { color: var(--suave); text-decoration: none; }
 .am-volver:hover { color: var(--texto); }
 .am-reproductor { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 22px; align-items: start; margin-bottom: 28px; }

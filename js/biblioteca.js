@@ -5,7 +5,7 @@
   const params = new URLSearchParams(location.search);
   const estado = {
     tipo: params.get('tipo') === 'manga' ? 'manga' : 'anime',
-    texto: '', progreso: PROGRESOS.includes(params.get('progreso')) ? params.get('progreso') : '', orden: 'cronologico', genero: '', anio: '', editando: false,
+    texto: '', progreso: [...PROGRESOS, 'Rewatch'].includes(params.get('progreso')) ? params.get('progreso') : '', orden: 'cronologico', genero: '', anio: '', editando: false,
   };
   let obras = [];
   const desplegadas = new Set(); // obras con todas sus etiquetas de estado a la vista
@@ -23,7 +23,9 @@
   filtroGenero.poner(GENEROS.map((g) => ({ valor: g, texto: g })));
 
   function pintarEstados() {
-    filtroEstado.poner(ESTADOS.map((p) => ({ valor: p, texto: etiquetaProgreso(p, estado.tipo) })), estado.progreso);
+    // «Rewatch» (anime) / «Reread» (manga): entradas con la casilla activa y en «Viendo» (las pausadas no cuentan)
+    const opciones = ['Viendo', 'Rewatch', 'Completado', 'Pendiente', 'En pausa', 'Dropeado'];
+    filtroEstado.poner(opciones.map((p) => ({ valor: p, texto: p === 'Rewatch' ? (estado.tipo === 'manga' ? 'Reread' : 'Rewatch') : etiquetaProgreso(p, estado.tipo) })), estado.progreso);
   }
 
   // del año más alto guardado (o el actual si no hay ninguno) hasta 1940
@@ -38,7 +40,7 @@
   function coincide(o) {
     if (!estado.genero && !estado.anio && !estado.progreso) return true;
     if (!o.temporadas.length) return !estado.genero && !estado.anio && o.progreso_base === estado.progreso;
-    return o.temporadas.some((t) => (!estado.progreso || t.progreso === estado.progreso)
+    return o.temporadas.some((t) => (!estado.progreso || (estado.progreso === 'Rewatch' ? t.reviendo && t.progreso === 'Viendo' : t.progreso === estado.progreso))
       && (!estado.anio || String(API.anioDe(t)) === estado.anio)
       && (!estado.genero || API.generosDe(t).includes(API.claveGenero(estado.genero))));
   }
